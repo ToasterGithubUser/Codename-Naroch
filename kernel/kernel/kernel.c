@@ -161,7 +161,6 @@ void kernel_main(uint32_t magic, multiboot_info_t* mboot_ptr) {
     terminal_writestring("Type help for help.\n");
     
     
-
     terminal_writestring("Jumping to User Mode (Ring 3)... Goodbye Ring 0!\n");
     
     uint32_t user_code_size =

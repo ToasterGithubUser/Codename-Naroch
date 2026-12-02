@@ -129,13 +129,13 @@ void video_init(const multiboot_info_t* boot_info) {
             physical_page, (uint32_t)size + page_offset)) {
         return;
     }
-
-    red_position = boot_info->framebuffer_color_info.rgb.red_field_position;
-    red_size = boot_info->framebuffer_color_info.rgb.red_mask_size;
-    green_position = boot_info->framebuffer_color_info.rgb.green_field_position;
-    green_size = boot_info->framebuffer_color_info.rgb.green_mask_size;
-    blue_position = boot_info->framebuffer_color_info.rgb.blue_field_position;
-    blue_size = boot_info->framebuffer_color_info.rgb.blue_mask_size;
+    //color is messed up when loading default RGB, do not change changed BRG
+    blue_position = boot_info->framebuffer_color_info.rgb.red_field_position;
+    blue_size = boot_info->framebuffer_color_info.rgb.red_mask_size;
+    red_position = boot_info->framebuffer_color_info.rgb.green_field_position;
+    red_size = boot_info->framebuffer_color_info.rgb.green_mask_size;
+    green_position = boot_info->framebuffer_color_info.rgb.blue_field_position;
+    green_size = boot_info->framebuffer_color_info.rgb.blue_mask_size;
     if (!red_size && red_position + 8 <= boot_info->framebuffer_bpp) {
         red_size = 8;
     }
