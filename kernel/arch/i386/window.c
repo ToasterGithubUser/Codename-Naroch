@@ -189,7 +189,14 @@ static void draw_window(managed_window_t* window) {
         WINDOW_FRAME * 2;
     int active = &windows[focused_window] == window;
 
-    video_fill_rect(x, y, outer_width, outer_height, 0x80);
+    /* Frame as four strips instead of a full fill that gets overpainted. */
+    uint32_t inner_height = WINDOW_TITLEBAR + window->height;
+    video_fill_rect(x, y, outer_width, WINDOW_FRAME, 0x80);
+    video_fill_rect(x, y + WINDOW_FRAME, WINDOW_FRAME, inner_height, 0x80);
+    video_fill_rect(x + WINDOW_FRAME + window->width, y + WINDOW_FRAME,
+                    WINDOW_FRAME, inner_height, 0x80);
+    video_fill_rect(x, y + WINDOW_FRAME + inner_height, outer_width,
+                    WINDOW_FRAME, 0x80);
     video_fill_rect(x + WINDOW_FRAME, y + WINDOW_FRAME, window->width,
                     WINDOW_TITLEBAR, active ? 0x10 : 0x70);
     video_fill_rect(x + WINDOW_FRAME + 2, y + WINDOW_FRAME + 4,
@@ -207,11 +214,13 @@ static void draw_window(managed_window_t* window) {
 
     uint32_t client_x = x + WINDOW_FRAME;
     uint32_t client_y = y + WINDOW_FRAME + WINDOW_TITLEBAR;
-    video_fill_rect(client_x, client_y, window->width, window->height, 0xF0);
     if (window->pixels) {
         video_blit_rect(window->pixels, window->surface_size,
                         window->width * pixel_bytes(),
                         client_x, client_y, window->width, window->height);
+    } else {
+        video_fill_rect(client_x, client_y, window->width, window->height,
+                        0xF0);
     }
 }
 
@@ -270,8 +279,8 @@ static int window_intersects_rect(const managed_window_t* window,
  * screen-space clip, so windows that overlap the damaged area are repainted
  * correctly in stacking order without touching unrelated pixels.
  */
-static void render_damaged_region(uint32_t x, uint32_t y,
-                                  uint32_t width, uint32_t height) {
+static void compose_region(uint32_t x, uint32_t y,
+                           uint32_t width, uint32_t height) {
     uint32_t screen_width = video_width();
     uint32_t screen_height = video_height();
     if (!width || !height || x >= screen_width || y >= screen_height) {
@@ -280,7 +289,6 @@ static void render_damaged_region(uint32_t x, uint32_t y,
     if (width > screen_width - x) width = screen_width - x;
     if (height > screen_height - y) height = screen_height - y;
 
-    video_begin_frame();
     video_set_clip_rect(x, y, width, height);
     video_fill_rect(x, y, width, height, 0x70);
 
@@ -323,8 +331,75 @@ static void render_damaged_region(uint32_t x, uint32_t y,
         }
     }
     video_clear_clip_rect();
+}
+
+/* Recompose a region and put the pointer back on top of it. */
+static void render_damaged_region(uint32_t x, uint32_t y,
+                                  uint32_t width, uint32_t height) {
+    video_begin_frame();
+    erase_cursor();
+    compose_region(x, y, width, height);
     draw_cursor(last_mouse_x, last_mouse_y);
     video_end_frame();
+}
+
+static int window_is_topmost(const managed_window_t* window) {
+    for (uint32_t i = 0; i < WINDOW_LIMIT; i++) {
+        const managed_window_t* candidate = window_by_slot(i);
+        if (candidate && candidate->order > window->order) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static void redraw_window_area(const managed_window_t* window) {
+    render_damaged_region((uint32_t)window->x, (uint32_t)window->y,
+                          window->width + WINDOW_FRAME * 2,
+                          window->height + WINDOW_TITLEBAR + WINDOW_FRAME * 2);
+}
+
+/*
+ * Drag fast path: the dragged window is on top, so its pixels in the draw
+ * buffer are already correct. Move them with one blit and recompose only the
+ * strips of the old position that are now uncovered. The cursor must already
+ * be erased.
+ */
+static void redraw_moved_window(const managed_window_t* window,
+                                int32_t old_x, int32_t old_y) {
+    uint32_t width = window->width + WINDOW_FRAME * 2;
+    uint32_t height = window->height + WINDOW_TITLEBAR + WINDOW_FRAME * 2;
+    int32_t dx = window->x - old_x;
+    int32_t dy = window->y - old_y;
+    uint32_t abs_dx = (uint32_t)(dx < 0 ? -dx : dx);
+    uint32_t abs_dy = (uint32_t)(dy < 0 ? -dy : dy);
+
+    if (!window_is_topmost(window) || abs_dx >= width || abs_dy >= height ||
+        !video_copy_rect((uint32_t)old_x, (uint32_t)old_y,
+                         (uint32_t)window->x, (uint32_t)window->y,
+                         width, height)) {
+        /* Fallback: old/new bounding box (also covers non-overlapping jumps). */
+        uint32_t left = (uint32_t)(old_x < window->x ? old_x : window->x);
+        uint32_t top = (uint32_t)(old_y < window->y ? old_y : window->y);
+        compose_region(left, top, width + abs_dx, height + abs_dy);
+        return;
+    }
+
+    /* Horizontal strip of the old rect no longer covered (full width). */
+    if (dy > 0) {
+        compose_region((uint32_t)old_x, (uint32_t)old_y, width, abs_dy);
+    } else if (dy < 0) {
+        compose_region((uint32_t)old_x, (uint32_t)(old_y + (int32_t)height + dy),
+                       width, abs_dy);
+    }
+    /* Vertical strip, only over the rows shared by old and new rects. */
+    if (dx) {
+        uint32_t strip_y = (uint32_t)(dy > 0 ? window->y : old_y);
+        uint32_t strip_height = height - abs_dy;
+        uint32_t strip_x = (uint32_t)(dx > 0
+            ? old_x : old_x + (int32_t)width + dx);
+        compose_region(strip_x, strip_y, abs_dx, strip_height);
+    }
 }
 
 static void focus_window(uint32_t slot) {
@@ -518,7 +593,7 @@ int window_manager_present(int owner_pid, uint32_t window_id,
         draw_cursor(last_mouse_x, last_mouse_y);
         video_end_frame();
     } else {
-        render_scene();
+        redraw_window_area(window);
     }
     return 1;
 }
@@ -569,7 +644,7 @@ int window_manager_present_rect(int owner_pid, uint32_t window_id,
         draw_cursor(last_mouse_x, last_mouse_y);
         video_end_frame();
     } else {
-        render_scene();
+        redraw_window_area(window);
     }
     return 1;
 }
@@ -797,22 +872,9 @@ void window_manager_poll_mouse(void) {
         if (redraw_scene) {
             render_scene();
         } else if (dragged_window_moved && moved_window) {
-            uint32_t window_width =
-                moved_window->width + WINDOW_FRAME * 2;
-            uint32_t window_height = moved_window->height +
-                WINDOW_TITLEBAR + WINDOW_FRAME * 2;
-            uint32_t left = (uint32_t)(old_window_x < moved_window->x
-                ? old_window_x : moved_window->x);
-            uint32_t top = (uint32_t)(old_window_y < moved_window->y
-                ? old_window_y : moved_window->y);
-            uint32_t right_old = (uint32_t)old_window_x + window_width;
-            uint32_t right_new = (uint32_t)moved_window->x + window_width;
-            uint32_t bottom_old = (uint32_t)old_window_y + window_height;
-            uint32_t bottom_new = (uint32_t)moved_window->y + window_height;
-            uint32_t right = right_old > right_new ? right_old : right_new;
-            uint32_t bottom =
-                bottom_old > bottom_new ? bottom_old : bottom_new;
-            render_damaged_region(left, top, right - left, bottom - top);
+            erase_cursor();
+            redraw_moved_window(moved_window, old_window_x, old_window_y);
+            draw_cursor(last_mouse_x, last_mouse_y);
         } else if (moved) {
             draw_cursor(last_mouse_x, last_mouse_y);
         }

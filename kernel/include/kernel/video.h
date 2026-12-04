@@ -41,6 +41,9 @@ int video_present_rect(const void* pixels, size_t length,
  */
 void video_begin_frame(void);
 void video_end_frame(void);
+int video_copy_rect(uint32_t src_x, uint32_t src_y,
+                    uint32_t dst_x, uint32_t dst_y,
+                    uint32_t width, uint32_t height);
 /* Restrict drawing primitives to a screen-space rectangle until cleared. */
 void video_set_clip_rect(uint32_t x, uint32_t y,
                          uint32_t width, uint32_t height);

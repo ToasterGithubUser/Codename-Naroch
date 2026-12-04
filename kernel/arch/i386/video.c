@@ -48,14 +48,93 @@ static uint32_t clip_y;
 static uint32_t clip_right;
 static uint32_t clip_bottom;
 static int clip_valid;
+static uint32_t palette_pixels[16];
+/* Scratch row (max width 4096 * 4 bytes) used to build one scanline once. */
+static uint8_t line_buffer[4096 * 4];
 
-static void video_store_pixel(volatile uint8_t* destination, uint32_t pixel);
+static const uint8_t base_palette[16][3] = {
+    {0, 0, 0}, {0, 0, 170}, {0, 170, 0}, {0, 170, 170},
+    {170, 0, 0}, {170, 0, 170}, {170, 85, 0}, {170, 170, 170},
+    {85, 85, 85}, {85, 85, 255}, {85, 255, 85}, {85, 255, 255},
+    {255, 85, 85}, {255, 85, 255}, {255, 255, 85}, {255, 255, 255}
+};
+
+/*
+ * Fast copy: align the destination to 4 bytes, then use rep movsl.
+ * Aligned dword writes are what makes MMIO framebuffer flushes fast;
+ * byte-wise volatile writes are ~4x slower on the bus. Forward only:
+ * safe for overlap when dst <= src (writes never pass unread source).
+ */
+static void copy_bytes(void* dst, const void* src, size_t n) {
+    size_t head = (size_t)(-(uint32_t)dst) & 3U;
+    if (head > n) head = n;
+    n -= head;
+    asm volatile("rep movsb" : "+D"(dst), "+S"(src), "+c"(head) : : "memory");
+    size_t dwords = n >> 2;
+    asm volatile("rep movsl" : "+D"(dst), "+S"(src), "+c"(dwords) : : "memory");
+    size_t tail = n & 3U;
+    asm volatile("rep movsb" : "+D"(dst), "+S"(src), "+c"(tail) : : "memory");
+}
+
+typedef uint32_t __attribute__((may_alias, aligned(1))) unaligned_u32_t;
+
+/* Backward copy for same-row overlap when dst > src. No DF games (IRQ-safe). */
+static void copy_bytes_backward(uint8_t* dst, const uint8_t* src, size_t n) {
+    while (n & 3U) {
+        n--;
+        dst[n] = src[n];
+    }
+    while (n) {
+        n -= 4;
+        *(unaligned_u32_t*)(dst + n) = *(const unaligned_u32_t*)(src + n);
+    }
+}
+
+/* Write `count` pixels of one colour. */
+static void store_pixels(uint8_t* destination, uint32_t pixel, uint32_t count) {
+    if (framebuffer_bpp == 32) {
+        asm volatile("rep stosl" : "+D"(destination), "+c"(count)
+                     : "a"(pixel) : "memory");
+        return;
+    }
+    uint8_t b0 = (uint8_t)pixel;
+    uint8_t b1 = (uint8_t)(pixel >> 8);
+    uint8_t b2 = (uint8_t)(pixel >> 16);
+    while (count--) {
+        destination[0] = b0;
+        destination[1] = b1;
+        destination[2] = b2;
+        destination += 3;
+    }
+}
+
+/* Unclipped fill of a pre-validated rect. */
+static void fill_rect_raw(uint8_t* base, uint32_t x, uint32_t y,
+                          uint32_t width, uint32_t height, uint32_t pixel) {
+    uint32_t bytes_per_pixel = framebuffer_bpp / 8;
+    uint32_t row_bytes = width * bytes_per_pixel;
+    uint8_t* destination = base + y * framebuffer_pitch + x * bytes_per_pixel;
+    if (framebuffer_bpp == 32) {
+        for (uint32_t row = 0; row < height; row++) {
+            store_pixels(destination, pixel, width);
+            destination += framebuffer_pitch;
+        }
+        return;
+    }
+    store_pixels(line_buffer, pixel, width);
+    for (uint32_t row = 0; row < height; row++) {
+        copy_bytes(destination, line_buffer, row_bytes);
+        destination += framebuffer_pitch;
+    }
+}
+
+static void video_store_pixel(uint8_t* destination, uint32_t pixel);
 static void video_flush_damage(void);
 static void video_mark_damage(uint32_t x, uint32_t y,
                               uint32_t width, uint32_t height);
 
-static volatile uint8_t* video_draw_buffer(void) {
-    return backbuffer ? backbuffer : framebuffer;
+static uint8_t* video_draw_buffer(void) {
+    return backbuffer ? backbuffer : (uint8_t*)framebuffer;
 }
 
 static int video_apply_clip(uint32_t* x, uint32_t* y,
@@ -132,15 +211,16 @@ static uint32_t pack_rgb(uint8_t red, uint8_t green, uint8_t blue) {
         (channel_value(blue, blue_size) << blue_position);
 }
 
+static void video_build_palette(void) {
+    for (uint32_t i = 0; i < 16; i++) {
+        palette_pixels[i] = pack_rgb(base_palette[i][0], base_palette[i][1],
+                                     base_palette[i][2]);
+    }
+}
+
 static uint32_t color_for_attribute(uint8_t attribute, int foreground) {
-    static const uint8_t palette[16][3] = {
-        {0, 0, 0}, {0, 0, 170}, {0, 170, 0}, {0, 170, 170},
-        {170, 0, 0}, {170, 0, 170}, {170, 85, 0}, {170, 170, 170},
-        {85, 85, 85}, {85, 85, 255}, {85, 255, 85}, {85, 255, 255},
-        {255, 85, 85}, {255, 85, 255}, {255, 255, 85}, {255, 255, 255}
-    };
     uint8_t index = foreground ? attribute & 0x0F : (attribute >> 4) & 0x0F;
-    return pack_rgb(palette[index][0], palette[index][1], palette[index][2]);
+    return palette_pixels[index];
 }
 
 void video_init(const multiboot_info_t* boot_info) {
@@ -206,6 +286,7 @@ void video_init(const multiboot_info_t* boot_info) {
         blue_position = 0;
         blue_size = 8;
     }
+    video_build_palette();
     if (!video_load_bios_font()) {
         return;
     }
@@ -226,9 +307,7 @@ void video_init(const multiboot_info_t* boot_info) {
     backbuffer = (uint8_t*)paging_alloc_kernel_pages(
         VIDEO_BACKBUFFER_VIRTUAL, framebuffer_size);
     if (backbuffer) {
-        for (uint32_t i = 0; i < framebuffer_size; i++) {
-            backbuffer[i] = framebuffer[i];
-        }
+        copy_bytes(backbuffer, (const void*)framebuffer, framebuffer_size);
     }
 }
 
@@ -276,12 +355,10 @@ int video_present(const void* pixels, size_t length) {
 
     const uint8_t* source = (const uint8_t*)pixels;
     if (backbuffer) {
-        memcpy(backbuffer, source, expected_size);
+        copy_bytes(backbuffer, source, expected_size);
         video_mark_damage(0, 0, framebuffer_width, framebuffer_height);
     } else {
-        for (uint32_t i = 0; i < expected_size; i++) {
-            framebuffer[i] = source[i];
-        }
+        copy_bytes((void*)framebuffer, source, expected_size);
     }
     return 1;
 }
@@ -305,18 +382,16 @@ int video_present_rect(const void* pixels, size_t length,
         uint8_t* destination = backbuffer + y * framebuffer_pitch +
             x * bytes_per_pixel;
         for (uint32_t row = 0; row < height; row++) {
-            memcpy(destination, source, row_bytes);
+            copy_bytes(destination, source, row_bytes);
             source += framebuffer_pitch;
             destination += framebuffer_pitch;
         }
         video_mark_damage(x, y, width, height);
     } else {
-        volatile uint8_t* destination = framebuffer + y * framebuffer_pitch +
+        uint8_t* destination = (uint8_t*)framebuffer + y * framebuffer_pitch +
             x * bytes_per_pixel;
         for (uint32_t row = 0; row < height; row++) {
-            for (uint32_t byte = 0; byte < row_bytes; byte++) {
-                destination[byte] = source[byte];
-            }
+            copy_bytes(destination, source, row_bytes);
             source += framebuffer_pitch;
             destination += framebuffer_pitch;
         }
@@ -368,14 +443,13 @@ static void video_flush_damage(void) {
 
     uint32_t bytes_per_pixel = framebuffer_bpp / 8;
     uint32_t row_bytes = (damage_right - damage_x) * bytes_per_pixel;
+    uint32_t offset = damage_y * framebuffer_pitch + damage_x * bytes_per_pixel;
+    const uint8_t* source = backbuffer + offset;
+    uint8_t* destination = (uint8_t*)framebuffer + offset;
     for (uint32_t y = damage_y; y < damage_bottom; y++) {
-        const uint8_t* source =
-            backbuffer + y * framebuffer_pitch + damage_x * bytes_per_pixel;
-        volatile uint8_t* destination =
-            framebuffer + y * framebuffer_pitch + damage_x * bytes_per_pixel;
-        for (uint32_t byte = 0; byte < row_bytes; byte++) {
-            destination[byte] = source[byte];
-        }
+        copy_bytes(destination, source, row_bytes);
+        source += framebuffer_pitch;
+        destination += framebuffer_pitch;
     }
     damage_valid = 0;
 }
@@ -412,17 +486,8 @@ void video_fill_rect(uint32_t x, uint32_t y, uint32_t width, uint32_t height,
         return;
     }
 
-    uint32_t pixel = color_for_attribute(color, 0);
-    uint32_t bytes_per_pixel = framebuffer_bpp / 8;
-    volatile uint8_t* draw_buffer = video_draw_buffer();
-    for (uint32_t row = 0; row < height; row++) {
-        volatile uint8_t* destination =
-            draw_buffer + (y + row) * framebuffer_pitch +
-            x * bytes_per_pixel;
-        for (uint32_t column = 0; column < width; column++) {
-            video_store_pixel(destination + column * bytes_per_pixel, pixel);
-        }
-    }
+    fill_rect_raw(video_draw_buffer(), x, y, width, height,
+                  color_for_attribute(color, 0));
     video_mark_damage(x, y, width, height);
 }
 
@@ -448,17 +513,53 @@ int video_blit_rect(const void* pixels, size_t length, uint32_t source_pitch,
         (y - original_y) * source_pitch +
         (x - original_x) * bytes_per_pixel;
     uint32_t row_bytes = width * bytes_per_pixel;
-    volatile uint8_t* draw_buffer = video_draw_buffer();
+    uint8_t* destination = video_draw_buffer() + y * framebuffer_pitch +
+        x * bytes_per_pixel;
     for (uint32_t row = 0; row < height; row++) {
-        volatile uint8_t* destination =
-            draw_buffer + (y + row) * framebuffer_pitch +
-            x * bytes_per_pixel;
-        for (uint32_t byte = 0; byte < row_bytes; byte++) {
-            destination[byte] = source[byte];
-        }
+        copy_bytes(destination, source, row_bytes);
         source += source_pitch;
+        destination += framebuffer_pitch;
     }
     video_mark_damage(x, y, width, height);
+    return 1;
+}
+
+/*
+ * Move a rectangle inside the draw buffer (overlap-safe). Used to drag a
+ * window without recomposing it: only the exposed strips need repainting.
+ * Ignores the clip rect; marks the destination as damaged.
+ */
+int video_copy_rect(uint32_t src_x, uint32_t src_y,
+                    uint32_t dst_x, uint32_t dst_y,
+                    uint32_t width, uint32_t height) {
+    if (!framebuffer || !width || !height ||
+        src_x > framebuffer_width || src_y > framebuffer_height ||
+        dst_x > framebuffer_width || dst_y > framebuffer_height ||
+        width > framebuffer_width - src_x || width > framebuffer_width - dst_x ||
+        height > framebuffer_height - src_y ||
+        height > framebuffer_height - dst_y) {
+        return 0;
+    }
+    if (src_x == dst_x && src_y == dst_y) {
+        return 1;
+    }
+    uint32_t bytes_per_pixel = framebuffer_bpp / 8;
+    uint32_t row_bytes = width * bytes_per_pixel;
+    uint8_t* base = video_draw_buffer();
+    for (uint32_t i = 0; i < height; i++) {
+        /* Moving down: go bottom-up so unread source rows survive. */
+        uint32_t row = dst_y > src_y ? height - 1 - i : i;
+        uint8_t* source = base + (src_y + row) * framebuffer_pitch +
+            src_x * bytes_per_pixel;
+        uint8_t* destination = base + (dst_y + row) * framebuffer_pitch +
+            dst_x * bytes_per_pixel;
+        if (dst_y == src_y && dst_x > src_x) {
+            copy_bytes_backward(destination, source, row_bytes);
+        } else {
+            copy_bytes(destination, source, row_bytes);
+        }
+    }
+    video_mark_damage(dst_x, dst_y, width, height);
     return 1;
 }
 
@@ -476,13 +577,11 @@ int video_read_rect(void* pixels, size_t length, uint32_t destination_pitch,
     }
 
     uint8_t* destination = (uint8_t*)pixels;
-    const volatile uint8_t* source = video_draw_buffer() +
+    const uint8_t* source = video_draw_buffer() +
         y * framebuffer_pitch +
         x * bytes_per_pixel;
     for (uint32_t row = 0; row < height; row++) {
-        for (uint32_t byte = 0; byte < row_bytes; byte++) {
-            destination[byte] = source[byte];
-        }
+        copy_bytes(destination, source, (size_t)row_bytes);
         source += framebuffer_pitch;
         destination += destination_pitch;
     }
@@ -499,17 +598,19 @@ int video_test_pattern(void) {
     }
 
     uint32_t bytes_per_pixel = framebuffer_bpp / 8;
-    volatile uint8_t* draw_buffer = video_draw_buffer();
+    uint8_t* draw_buffer = video_draw_buffer();
+    /* Every row is identical: build one, copy it. */
+    for (uint32_t x = 0; x < framebuffer_width; x++) {
+        uint32_t color_index =
+            (uint32_t)(((uint64_t)x * 8) / framebuffer_width);
+        uint32_t pixel = pack_rgb(colors[color_index][0],
+                                  colors[color_index][1],
+                                  colors[color_index][2]);
+        video_store_pixel(line_buffer + x * bytes_per_pixel, pixel);
+    }
     for (uint32_t y = 0; y < framebuffer_height; y++) {
-        for (uint32_t x = 0; x < framebuffer_width; x++) {
-            uint32_t color_index =
-                (uint32_t)(((uint64_t)x * 8) / framebuffer_width);
-            uint32_t pixel = pack_rgb(colors[color_index][0],
-                                      colors[color_index][1],
-                                      colors[color_index][2]);
-            video_store_pixel(draw_buffer + y * framebuffer_pitch +
-                              x * bytes_per_pixel, pixel);
-        }
+        copy_bytes(draw_buffer + y * framebuffer_pitch, line_buffer,
+                   framebuffer_width * bytes_per_pixel);
     }
     video_mark_damage(0, 0, framebuffer_width, framebuffer_height);
     return 1;
@@ -531,7 +632,7 @@ uint32_t video_pitch(void) {
     return framebuffer_pitch;
 }
 
-static void video_store_pixel(volatile uint8_t* destination, uint32_t pixel) {
+static void video_store_pixel(uint8_t* destination, uint32_t pixel) {
     uint32_t bytes_per_pixel = framebuffer_bpp / 8;
     for (uint32_t byte = 0; byte < bytes_per_pixel; byte++) {
         destination[byte] = (uint8_t)(pixel >> (byte * 8));
@@ -542,14 +643,8 @@ void video_clear(uint8_t color) {
     if (!framebuffer) {
         return;
     }
-    uint32_t background = color_for_attribute(color, 0);
-    volatile uint8_t* draw_buffer = video_draw_buffer();
-    for (uint32_t y = 0; y < framebuffer_height; y++) {
-        volatile uint8_t* row = draw_buffer + y * framebuffer_pitch;
-        for (uint32_t x = 0; x < framebuffer_width; x++) {
-            video_store_pixel(row + x * (framebuffer_bpp / 8), background);
-        }
-    }
+    fill_rect_raw(video_draw_buffer(), 0, 0, framebuffer_width,
+                  framebuffer_height, color_for_attribute(color, 0));
     video_mark_damage(0, 0, framebuffer_width, framebuffer_height);
 }
 
@@ -571,19 +666,19 @@ void video_draw_cell(uint32_t column, uint32_t row, uint8_t character,
     if (!video_apply_clip(&draw_x, &draw_y, &draw_width, &draw_height)) {
         return;
     }
-    volatile uint8_t* draw_buffer = video_draw_buffer();
+    uint32_t bytes_per_pixel = framebuffer_bpp / 8;
+    uint8_t* draw_buffer = video_draw_buffer();
     for (uint32_t y = draw_y; y < draw_y + draw_height; y++) {
-        volatile uint8_t* pixels =
-            draw_buffer + y * framebuffer_pitch +
-            draw_x * (framebuffer_bpp / 8);
         uint8_t bits = font[character][y - y_start];
+        uint8_t* out = line_buffer;
         for (uint32_t x = draw_x; x < draw_x + draw_width; x++) {
-            uint32_t glyph_x = x - x_start;
-            video_store_pixel(pixels + (x - draw_x) *
-                              (framebuffer_bpp / 8),
-                              bits & (0x80 >> glyph_x)
+            video_store_pixel(out, bits & (0x80 >> (x - x_start))
                                   ? foreground : background);
+            out += bytes_per_pixel;
         }
+        copy_bytes(draw_buffer + y * framebuffer_pitch +
+                   draw_x * bytes_per_pixel,
+                   line_buffer, draw_width * bytes_per_pixel);
     }
     video_mark_damage(draw_x, draw_y, draw_width, draw_height);
 }
