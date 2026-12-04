@@ -51,6 +51,14 @@ typedef struct fat16_dir_entry fat16_dir_entry_t;
 // Mount a FAT16 partition from the primary-master ATA disk.
 void fat16_init(void);
 int fat16_format(void);
+int fat32_format(void);
+int fat16_is_fat32(void);
+int fat32_install_system(const void* kernel, size_t kernel_size,
+                         const void* grub_boot, size_t grub_boot_size,
+                         const void* grub_core, size_t grub_core_size,
+                         const void* desktop, size_t desktop_size,
+                         const void* terminal, size_t terminal_size,
+                         const void* client, size_t client_size);
 void fat16_ls(void);
 void fat16_cd(const char* path);
 void fat16_mkdir(const char* name);
@@ -63,5 +71,7 @@ int fat16_write_file(const char* path, const void* contents, size_t size);
 int fat16_unlink(const char* path);
 int fat16_rmdir(const char* path);
 int fat16_is_mounted(void);
+int fat16_stat(const char* path, uint32_t* size, uint8_t* attributes,
+               uint32_t* inode);
 
 #endif

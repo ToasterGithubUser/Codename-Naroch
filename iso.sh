@@ -7,6 +7,10 @@ mkdir -p isodir/boot
 mkdir -p isodir/boot/grub
 
 cp $SYSROOT/boot/myos.kernel isodir/boot/myos.kernel
+mkdir -p isodir/boot/apps
+cp "$SYSROOT/boot/apps/desktop.elf" \
+   "$SYSROOT/boot/apps/terminal.elf" \
+   "$SYSROOT/boot/apps/client.elf" isodir/boot/apps/
 python3 - "$SYSROOT/boot/myos.kernel" isodir/boot <<'PY'
 import pathlib
 import struct
@@ -34,13 +38,55 @@ for name, (width, height, depth) in modes.items():
     struct.pack_into("<III", image, header + 36, width, height, depth)
     (boot_dir / f"myos-{name}.kernel").write_bytes(image)
 PY
+GRUB_DIR=${GRUB_DIR:-/usr/lib/grub/i386-pc}
+if [ ! -f "$GRUB_DIR/boot.img" ]; then
+    echo "iso.sh: GRUB BIOS assets were not found in $GRUB_DIR." >&2
+    echo "Set GRUB_DIR to the directory containing boot.img and GRUB modules." >&2
+    exit 1
+fi
+mkdir -p isodir/boot/install
+cp "$GRUB_DIR/boot.img" isodir/boot/install/boot.img
+grub-mkimage -d "$GRUB_DIR" -O i386-pc -C none \
+    -p '(hd0,msdos1)/boot/grub' \
+    -o isodir/boot/install/core.img \
+    biosdisk part_msdos fat multiboot normal configfile
+core_bytes=$(wc -c < isodir/boot/install/core.img)
+if [ "$core_bytes" -gt 1048064 ]; then
+    echo "iso.sh: GRUB core image does not fit in the MBR embedding area." >&2
+    exit 1
+fi
 cat > isodir/boot/grub/grub.cfg << EOF
 set default=0
-set timeout=5
+set timeout=10
 insmod all_video
 insmod gfxterm
 
 menuentry "Naroch (GRUB default mode)" {
+	set gfxmode=auto
+	terminal_output gfxterm
+	set gfxpayload=keep
+	multiboot /boot/myos-default.kernel
+	module /boot/apps/desktop.elf naroch-desktop
+	module /boot/apps/terminal.elf naroch-terminal
+	module /boot/apps/client.elf naroch-client
+	boot
+}
+
+menuentry "Naroch Installer (ERASES primary-master disk)" {
+	set gfxmode=auto
+	terminal_output gfxterm
+	set gfxpayload=keep
+	multiboot /boot/myos-default.kernel installer
+	module /boot/myos-default.kernel naroch-kernel
+	module /boot/install/boot.img naroch-grub-boot
+	module /boot/install/core.img naroch-grub-core
+	module /boot/apps/desktop.elf naroch-desktop
+	module /boot/apps/terminal.elf naroch-terminal
+	module /boot/apps/client.elf naroch-client
+	boot
+}
+
+menuentry "Naroch (text shell)" {
 	set gfxmode=auto
 	terminal_output gfxterm
 	set gfxpayload=keep
@@ -53,6 +99,9 @@ menuentry "Naroch (800x600)" {
 	terminal_output gfxterm
 	set gfxpayload=keep
 	multiboot /boot/myos-800x600.kernel
+	module /boot/apps/desktop.elf naroch-desktop
+	module /boot/apps/terminal.elf naroch-terminal
+	module /boot/apps/client.elf naroch-client
 	boot
 }
 
@@ -61,6 +110,9 @@ menuentry "Naroch (1024x768)" {
 	terminal_output gfxterm
 	set gfxpayload=keep
 	multiboot /boot/myos-1024x768.kernel
+	module /boot/apps/desktop.elf naroch-desktop
+	module /boot/apps/terminal.elf naroch-terminal
+	module /boot/apps/client.elf naroch-client
 	boot
 }
 
@@ -69,6 +121,9 @@ menuentry "Naroch (1280x720)" {
 	terminal_output gfxterm
 	set gfxpayload=keep
 	multiboot /boot/myos-1280x720.kernel
+	module /boot/apps/desktop.elf naroch-desktop
+	module /boot/apps/terminal.elf naroch-terminal
+	module /boot/apps/client.elf naroch-client
 	boot
 }
 
@@ -77,6 +132,9 @@ menuentry "Naroch (1280x800)" {
 	terminal_output gfxterm
 	set gfxpayload=keep
 	multiboot /boot/myos-1280x800.kernel
+	module /boot/apps/desktop.elf naroch-desktop
+	module /boot/apps/terminal.elf naroch-terminal
+	module /boot/apps/client.elf naroch-client
 	boot
 }
 
@@ -85,7 +143,11 @@ menuentry "Naroch (1920x1080)" {
 	terminal_output gfxterm
 	set gfxpayload=keep
 	multiboot /boot/myos-1920x1080.kernel
+	module /boot/apps/desktop.elf naroch-desktop
+	module /boot/apps/terminal.elf naroch-terminal
+	module /boot/apps/client.elf naroch-client
 	boot
 }
+
 EOF
 grub-mkrescue -o myos.iso isodir

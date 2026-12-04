@@ -1,0 +1,61 @@
+Naroch hard-disk installation
+=============================
+
+Supported boot mode
+-------------------
+
+The current x86 kernel boots through GRUB in Legacy BIOS mode. The installer
+creates an MBR partition table with one FAT32 LBA partition, installs GRUB for
+i386-pc, and copies the kernel. UEFI and Secure Boot are not supported. The
+kernel accesses the first supported ATA/AHCI disk; the BIOS boot disk should
+also be attached as that disk.
+
+Host-side installer
+-------------------
+
+Build the kernel first:
+
+  ./build.sh
+
+Create a bootable disk image (the destination must not already exist):
+
+  sudo ./install.sh --image naroch-disk.img 2048
+
+Write directly to a physical disk:
+
+  sudo ./install.sh --disk /dev/sdX
+
+Replace `/dev/sdX` with the intended whole-disk device, not a partition. The
+script refuses mounted disks and asks for the exact `ERASE /dev/sdX` phrase
+before changing the partition table. Disk mode erases all data on that disk.
+Image mode does not overwrite an existing image. The installer needs
+`sfdisk`, `mkfs.fat`, `losetup`, `lsblk`, mount utilities, and `grub-install`.
+Boot the result with Legacy BIOS enabled.
+
+Installer from the boot ISO
+---------------------------
+
+Boot `myos.iso` and select `Naroch Installer (ERASES primary-master disk)` in
+the GRUB menu. At the shell, run:
+
+  install
+  install yes
+
+The second command erases the entire primary-master disk, creates a single
+FAT32 partition, installs GRUB boot code, and writes the kernel and GRUB
+configuration. Do not run it on a disk containing data you need. The installer
+payload is only present when booted through that ISO menu entry; a normal OS
+boot will refuse the command.
+
+Building the ISO requires GRUB's i386-pc BIOS assets. If they are not in
+`/usr/lib/grub/i386-pc`, set `GRUB_DIR` to the directory containing `boot.img`
+and the i386-pc GRUB modules before running `./iso.sh`.
+
+Filesystem compatibility
+------------------------
+
+The kernel mounts FAT16 and FAT32 primary MBR partitions and FAT16/FAT32
+superfloppy volumes. `format yes` creates FAT32; a valid FAT32 filesystem
+requires at least 32 MiB. `format fat16 yes` remains available for legacy
+small disks. Formatting replaces filesystem metadata, and creating a new
+partition table replaces the existing partition table.

@@ -71,7 +71,8 @@ The small C runtime provides printf, puts, putchar, write, read, open, close,
 lseek, spawn, waitpid, getpid, exit, abort, malloc, calloc, realloc, free, and
 basic memory/string functions.
 printf supports %s, %c, %%, %d, %i, %u, %x, %X, and %p. `sbrk` grows a
-per-process user heap; freed malloc blocks are reused.
+per-process user heap, capped at 16 MiB; ELF loadable memory is also capped at
+16 MiB. Freed malloc blocks are reused.
 
 File access uses `<fcntl.h>` and `<unistd.h>`. Supported flags are O_RDONLY,
 O_WRONLY, O_RDWR, O_CREAT, O_TRUNC, and O_APPEND. For example:
@@ -112,7 +113,8 @@ File descriptor 0 is line-buffered keyboard input. For example:
 
 Type a line and press Enter; input is echoed and Backspace edits the current
 line. The returned bytes include the newline when the buffer is large enough.
-There is no general POSIX library.
+The runtime is not a general POSIX library; supported interfaces are listed
+below.
 
 Programs can create and wait for child ELF processes:
 
@@ -126,6 +128,116 @@ Programs can create and wait for child ELF processes:
 `spawn` accepts up to 16 arguments. `waitpid` currently supports options 0
 and blocks until that child exits; `status` receives its exit code. The
 runtime also provides `getpid()`. Child processes inherit no open files.
+
+Basic POSIX-style interfaces
+----------------------------
+
+Include `<errno.h>`, `<sys/stat.h>`, `<sys/time.h>`, or `<time.h>` for the
+following interfaces:
+
+`stat()` and `fstat()` report file type, size, and basic FAT16 attributes.
+Ownership and file timestamps are not stored by the current VFS, so their
+fields are zero. `isatty()` recognizes standard input/output/error (0, 1, 2).
+`gettimeofday()` reads the RTC as UTC-like wall-clock time; `clock_gettime()`
+supports `CLOCK_REALTIME` and a boot-relative `CLOCK_MONOTONIC`.
+`nanosleep()` yields to other tasks while waiting, with resolution limited by
+the 100 Hz kernel timer (about 10 ms). It is not interrupted by signals, since
+signals are not implemented. Syscall failures return -1 and set `errno`.
+
+This is not a Linux ABI or a complete POSIX environment. Process signals,
+directory streams, and dynamic linking are not provided.
+
+Framebuffer and keyboard input
+------------------------------
+
+Foreground ELF programs can include `<graphics.h>` and `<input.h>` to use the
+framebuffer and poll keyboard events. `framebuffer_get_info()` reports the
+width, height, pitch, bits per pixel, buffer size, and RGB channel layout.
+Allocate a buffer of `buffer_size` bytes, draw into it with
+`framebuffer_put_pixel()`, then pass the whole buffer and its size to
+`framebuffer_present()`. For a partial update, use
+`framebuffer_present_rect()` with the same full-size buffer and the rectangle
+to copy; the kernel copies only those rows and columns. The buffer uses the
+reported pitch and pixel format. The kernel validates user-memory ranges and
+copies pixels to the framebuffer; direct framebuffer mapping is not exposed.
+Direct full-screen presentation remains restricted to the foreground process;
+windowed processes should use the `<window.h>` compositor API below.
+
+`key_poll()` is nonblocking: it returns 1 when it fills a `struct key_event`,
+0 when the queue is empty, and -1 on error. Each event contains a Set 1
+scancode in `key`, a `pressed` flag, and the shifted ASCII character in
+`character` when available (otherwise zero). Extended scancodes have
+`KEY_EXTENDED` set. `input.h` defines key constants such as `KEY_A`,
+`KEY_UP`, and `KEY_LEFT_SHIFT`; `key_is_down()` checks the current state of a
+key. The `dropped` field reports how many older events were discarded before
+this event was returned. Events are queued for the foreground ELF when no
+window has focus, or for the process owning the focused window. The 32-event
+queue drops its oldest event if it fills. Windowed background processes can
+present only their own surfaces and poll keyboard events only while focused.
+
+The text shell's `gfx-test` command draws a temporary framebuffer color pattern
+and then restores the terminal. In the GUI terminal, `gfx-test` displays the
+pattern inside the terminal window so it does not overwrite the desktop.
+`reboot` restarts the machine; `shutdown` requests ACPI power-off and halts if
+the platform does not support software power-off.
+
+Windowed applications
+---------------------
+
+Include `<window.h>` to create independent, kernel-composited windows. Each
+process can own multiple windows; the window manager draws the classic
+pinstriped desktop, menu bar, title bars, and cursor, and routes keyboard input
+to the focused window's process. The PS/2 mouse can move/focus windows and drag
+their title bars. Window surfaces are private to their owning process and are
+copied into the compositor with `window_present()`.
+
+Create a surface with `window_create(title, x, y, width, height, &id)`.
+Coordinates refer to the outside top-left corner; width and height are the
+client area. Allocate a tightly packed pixel buffer with
+`width * height * (bpp / 8)` bytes, using `framebuffer_get_info()` for the
+pixel format and `framebuffer_put_pixel()` to draw. Set the surface info's
+width, height, pitch (`width * (bpp / 8)`), and buffer size before drawing.
+`window_draw_text()` draws BIOS-font text into a surface and
+`window_present()` submits it. The close button generates a
+`WINDOW_EVENT_CLOSE`; `WINDOW_EVENT_FOCUS_IN` and
+`WINDOW_EVENT_FOCUS_OUT` track activation. Mouse movement and button events
+are read with `window_poll_event()`; event coordinates are relative to the
+client area, and button 1 is the left mouse button. Keyboard events continue
+to use `key_poll()`, now delivered to the focused window's process. Destroy
+windows with `window_destroy()`.
+
+The OS build now compiles the desktop, GUI terminal, and window-client apps
+into `sysroot/boot/apps`; `./iso.sh` packages them as GRUB modules. Installed
+systems copy the apps under `/Applications` and start the desktop by default.
+The desktop opens the GUI terminal, where ELF programs can be launched by
+entering their path and arguments.
+
+At the GUI terminal, `startup shell` selects the text shell for the next boot;
+`startup desktop` restores the desktop as the next-boot choice. These settings
+are stored in `/boot/startup.cfg` on the installed FAT volume.
+
+To boot directly to a text shell from the ISO, choose `Naroch (text shell)` in
+the GRUB menu. The `./build.sh` command builds the kernel and desktop apps;
+`./iso.sh` packages them into `myos.iso`.
+
+The GUI terminal sends commands through the same kernel shell parser used by
+the text terminal, so its built-in filesystem, device, and process commands
+stay consistent. `clear` clears only the GUI transcript. Standard output and
+error from ELF programs launched by the GUI terminal are captured in its
+window. ELF launch and waiting use the user-mode `spawn()` and `waitpid()`
+APIs so process scheduling happens outside a kernel syscall frame. The
+window-client sample remains available as an example of separate processes
+sharing the desktop.
+
+The current compositor supports eight windows, up to 1 MiB per window, and up
+to 3 MiB of submitted surface data. A surface is copied on every present call,
+so applications should submit only when their contents change. This is a
+fixed-resolution, single-seat interface; there is no GPU acceleration,
+shared-memory surface, or desktop process manager yet. While a process owns
+a window, its stdout and stderr go to the serial console to avoid drawing over
+the desktop; render text
+into its window with `window_draw_text()`. Applications remain ordinary static
+ELF files and can be built with `./compile-elf.sh app.c`.
 
 C++ support is intentionally small. The helper enables C++17 syntax, global
 constructors/destructors, basic `new`/`delete`, and the same C runtime. C++
@@ -151,7 +263,7 @@ build it with `./compile-elf.sh hello.cpp`:
       return 0;
   }
 
-Install and run from FAT16
+Install and run from the FAT16 test image
 --------------------------
 
 Build and copy the executable into the root of the OS FAT16 image in one step:
@@ -174,7 +286,9 @@ from WSL with:
 
   mdir -i fat16.img ::
 
-The FAT16 image already contains HELLO.ELF, which prints a greeting.
+The repository FAT16 test image already contains HELLO.ELF, which prints a
+greeting. The kernel also mounts FAT32 volumes; see [INSTALL.txt](./INSTALL.txt)
+for disk installation and FAT32 details.
 
 Storage controller
 ------------------

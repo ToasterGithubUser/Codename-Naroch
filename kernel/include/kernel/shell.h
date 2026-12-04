@@ -9,6 +9,8 @@ void shell_history_down(void);
 
 // Вызывается при нажатии Enter для обработки накопленной строки
 void shell_execute(void);
+// Executes a command for a registered GUI terminal and captures its output.
+int shell_execute_gui(int owner_pid, const char* command);
 
 // Выводит приглашение к вводу (например, "naroch> ")
 void shell_prompt(void);

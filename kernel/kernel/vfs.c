@@ -1,5 +1,6 @@
 #include <kernel/fat16.h>
 #include <kernel/heap.h>
+#include <kernel/hal.h>
 #include <kernel/vfs.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -13,6 +14,8 @@ typedef struct vfs_backend {
     void (*cat)(const char* path);
     void (*write_text)(const char* path, const char* data);
     int (*read_file)(const char* path, void** contents, size_t* size);
+    int (*stat)(const char* path, uint32_t* size, uint8_t* attributes,
+                uint32_t* inode);
     int (*write_file)(const char* path, const void* contents, size_t size);
     int (*unlink)(const char* path);
     int (*rmdir)(const char* path);
@@ -32,6 +35,7 @@ static const vfs_backend_t fat16_backend = {
     .cat = fat16_cat,
     .write_text = fat16_write,
     .read_file = fat16_load_file,
+    .stat = fat16_stat,
     .write_file = fat16_write_file,
     .unlink = fat16_unlink,
     .rmdir = fat16_rmdir
@@ -41,15 +45,11 @@ static const vfs_backend_t* root_backend;
 static vfs_open_path_t* open_paths;
 
 static uint32_t lock_vfs(void) {
-    uint32_t flags;
-    asm volatile("pushfl; popl %0; cli" : "=r"(flags) : : "memory");
-    return flags;
+    return hal_irq_save();
 }
 
 static void unlock_vfs(uint32_t flags) {
-    if (flags & 0x200) {
-        asm volatile("sti" : : : "memory");
-    }
+    hal_irq_restore(flags);
 }
 
 void vfs_init(void) {
@@ -62,11 +62,43 @@ int vfs_is_mounted(void) {
 }
 
 int vfs_format_fat16(void) {
-    if (open_paths || !fat16_format()) {
+    if (open_paths) {
         return 0;
     }
-    root_backend = &fat16_backend;
-    return 1;
+    int success = fat16_format();
+    root_backend = fat16_is_mounted() ? &fat16_backend : 0;
+    return success;
+}
+
+int vfs_format_fat32(void) {
+    if (open_paths) {
+        return 0;
+    }
+    int success = fat32_format();
+    root_backend = fat16_is_mounted() ? &fat16_backend : 0;
+    return success;
+}
+
+int vfs_install_fat32(const void* kernel, size_t kernel_size,
+                      const void* grub_boot, size_t grub_boot_size,
+                      const void* grub_core, size_t grub_core_size,
+                      const void* desktop, size_t desktop_size,
+                      const void* terminal, size_t terminal_size,
+                      const void* client, size_t client_size) {
+    if (open_paths) {
+        return 0;
+    }
+    int success = fat32_install_system(kernel, kernel_size, grub_boot,
+                                       grub_boot_size, grub_core,
+                                       grub_core_size, desktop, desktop_size,
+                                       terminal, terminal_size, client,
+                                       client_size);
+    if (fat16_is_mounted()) {
+        root_backend = &fat16_backend;
+    } else {
+        root_backend = 0;
+    }
+    return success;
 }
 
 int vfs_resolve_path(const char* path, char* resolved, size_t capacity) {
@@ -205,6 +237,14 @@ int vfs_read_file(const char* path, void** contents, size_t* size) {
     return root_backend &&
         vfs_resolve_path(path, resolved, sizeof(resolved)) &&
         root_backend->read_file(resolved, contents, size);
+}
+
+int vfs_stat(const char* path, uint32_t* size, uint8_t* attributes,
+             uint32_t* inode) {
+    char resolved[VFS_PATH_MAX + 1];
+    return root_backend && root_backend->stat &&
+        vfs_resolve_path(path, resolved, sizeof(resolved)) &&
+        root_backend->stat(resolved, size, attributes, inode);
 }
 
 int vfs_write_file(const char* path, const void* contents, size_t size) {

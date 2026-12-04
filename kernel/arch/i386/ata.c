@@ -1,5 +1,6 @@
 #include <kernel/ata.h>
 #include <kernel/io.h>
+#include <kernel/hal.h>
 #include <kernel/pci.h>
 #include <kernel/paging.h>
 #include <kernel/pmm.h>
@@ -141,17 +142,14 @@ static int ahci_issue_command(uint8_t command, uint32_t lba,
         return 0;
     }
 
-    uint32_t saved_flags;
-    asm volatile("pushfl; popl %0; cli" : "=r"(saved_flags) : : "memory");
+    uint32_t saved_flags = hal_irq_save();
 
     ahci_command_header_t* headers =
         (ahci_command_header_t*)ahci_command_list;
     if ((ahci_port[0x20 / 4] &
          (AHCI_PORT_TFD_BSY | AHCI_PORT_TFD_DRQ)) ||
         (ahci_port[0x38 / 4] & 1)) {
-        if (saved_flags & 0x200) {
-            asm volatile("sti");
-        }
+        hal_irq_restore(saved_flags);
         return 0;
     }
 
@@ -192,9 +190,7 @@ static int ahci_issue_command(uint8_t command, uint32_t lba,
     }
     ahci_port[0x10 / 4] = 0xFFFFFFFF;
     ahci_port[0x30 / 4] = 0xFFFFFFFF;
-    if (saved_flags & 0x200) {
-        asm volatile("sti");
-    }
+    hal_irq_restore(saved_flags);
     return success;
 }
 
@@ -404,9 +400,7 @@ static int ata_pio_init(uint32_t* sector_count) {
         return 0;
     }
 
-    for (uint32_t i = 0; i < 256; i++) {
-        identify[i] = inw(ATA_DATA);
-    }
+    hal_port_read_words(ATA_DATA, identify, 256);
 
     if (!(identify[49] & (1U << 9))) {
         return 0;
@@ -427,10 +421,8 @@ static int ata_pio_read_sector(uint32_t lba, void* buffer) {
         return 0;
     }
 
-    uint16_t* words = (uint16_t*)buffer;
-    for (uint32_t i = 0; i < ATA_SECTOR_SIZE / sizeof(uint16_t); i++) {
-        words[i] = inw(ATA_DATA);
-    }
+    hal_port_read_words(ATA_DATA, (uint16_t*)buffer,
+                        ATA_SECTOR_SIZE / sizeof(uint16_t));
 
     ata_delay_400ns();
     return ata_wait(0);
@@ -441,10 +433,8 @@ static int ata_pio_write_sector(uint32_t lba, const void* buffer) {
         return 0;
     }
 
-    const uint16_t* words = (const uint16_t*)buffer;
-    for (uint32_t i = 0; i < ATA_SECTOR_SIZE / sizeof(uint16_t); i++) {
-        outw(ATA_DATA, words[i]);
-    }
+    hal_port_write_words(ATA_DATA, (const uint16_t*)buffer,
+                         ATA_SECTOR_SIZE / sizeof(uint16_t));
 
     ata_delay_400ns();
     if (!ata_wait(0)) {

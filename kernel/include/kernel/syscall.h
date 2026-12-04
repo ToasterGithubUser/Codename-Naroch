@@ -1,6 +1,8 @@
 #ifndef _KERNEL_SYSCALL_H
 #define _KERNEL_SYSCALL_H
 
+#include <stdint.h>
+
 enum {
     SYSCALL_WRITE = 1,
     SYSCALL_EXIT = 2,
@@ -12,6 +14,24 @@ enum {
     SYSCALL_SPAWN = 8,
     SYSCALL_WAITPID = 9,
     SYSCALL_GETPID = 10,
+    SYSCALL_STAT = 11,
+    SYSCALL_FSTAT = 12,
+    SYSCALL_GETTIMEOFDAY = 13,
+    SYSCALL_NANOSLEEP = 14,
+    SYSCALL_CLOCK_GETTIME = 15,
+    SYSCALL_VIDEO_INFO = 16,
+    SYSCALL_VIDEO_PRESENT = 17,
+    SYSCALL_KEY_POLL = 18,
+    SYSCALL_KEY_IS_DOWN = 19,
+    SYSCALL_VIDEO_PRESENT_RECT = 20,
+    SYSCALL_WINDOW_CREATE = 21,
+    SYSCALL_WINDOW_DESTROY = 22,
+    SYSCALL_WINDOW_PRESENT = 23,
+    SYSCALL_WINDOW_POLL_EVENT = 24,
+    SYSCALL_VIDEO_FONT = 25,
+    SYSCALL_TERMINAL_OUTPUT_READ = 26,
+    SYSCALL_SHELL_EXECUTE = 27,
+    SYSCALL_WINDOW_PRESENT_RECT = 28,
     SYSCALL_STDOUT = 1,
     SYSCALL_STDERR = 2,
     SYSCALL_MAX_IO = 256
@@ -36,6 +56,7 @@ enum {
 };
 
 int syscall_console_input(char character);
+int syscall_keyboard_event(uint16_t key, int pressed, char character);
 void syscall_set_foreground_pid(int pid);
 
 #endif

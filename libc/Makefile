@@ -55,6 +55,7 @@ LIBK_OBJS=$(FREEOBJS:.o=.libk.o)
 BINARIES=libk.a
 USEROBJS=\
 user/syscall.user.o \
+user/window.user.o \
 user/runtime.user.o \
 user/cxxabi.user.o \
 stdlib/malloc.user.o \

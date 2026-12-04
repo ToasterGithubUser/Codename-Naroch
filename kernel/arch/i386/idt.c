@@ -15,6 +15,14 @@
 #include <kernel/heap.h>
 #include <kernel/pmm.h>
 #include <kernel/vfs.h>
+#include <kernel/rtc.h>
+#include <kernel/timer.h>
+#include <kernel/video.h>
+#include <kernel/hal.h>
+#include <kernel/window.h>
+#include <kernel/shell.h>
+#include <kernel/serial.h>
+#include <kernel/installer.h>
 
 idt_entry_t idt_entries[256]; 
 idt_ptr_t   idt_ptr;
@@ -26,6 +34,55 @@ extern char user_mode_demo_start[];
 #define USER_FILE_NAME_MAX 256
 #define USER_FILE_MAX_SIZE (1024U * 1024U)
 #define USER_HEAP_PAGE_SIZE 4096U
+#define USER_HEAP_MAX_SIZE (16U * 1024U * 1024U)
+#define USER_EINVAL 22
+#define USER_EIO 5
+#define USER_ENODEV 19
+#define USER_EACCES 13
+#define USER_EBADF 9
+#define USER_EFAULT 14
+#define USER_ENOENT 2
+#define USER_ENOEXEC 8
+#define USER_ENOSYS 38
+#define USER_ENOMEM 12
+#define USER_E2BIG 7
+#define USER_ECHILD 10
+#define USER_EMFILE 24
+#define USER_ENOSPC 28
+#define USER_EOVERFLOW 75
+#define USER_EBUSY 16
+#define USER_EFBIG 27
+
+typedef struct {
+    uint32_t device;
+    uint32_t inode;
+    uint32_t mode;
+    uint32_t link_count;
+    uint32_t uid;
+    uint32_t gid;
+    uint32_t special_device;
+    int32_t size;
+    int32_t block_size;
+    int32_t blocks;
+    int32_t access_time;
+    int32_t modification_time;
+    int32_t change_time;
+} user_stat_t;
+
+typedef struct {
+    int32_t seconds;
+    int32_t microseconds;
+} user_timeval_t;
+
+typedef struct {
+    int32_t minutes_west;
+    int32_t daylight_saving;
+} user_timezone_t;
+
+typedef struct {
+    int32_t seconds;
+    int32_t nanoseconds;
+} user_timespec_t;
 
 typedef struct {
     int owner_pid;
@@ -40,17 +97,122 @@ typedef struct {
 
 static user_file_t user_files[USER_FILE_COUNT];
 static int foreground_pid;
+static int foreground_video_active;
+static int keyboard_focus_pid;
+
+static int build_user_stat(const char* path, user_stat_t* result) {
+    uint32_t size;
+    uint32_t inode;
+    uint8_t attributes;
+    if (!vfs_stat(path, &size, &attributes, &inode) ||
+        size > 0x7FFFFFFFU) {
+        return 0;
+    }
+
+    memset(result, 0, sizeof(*result));
+    result->inode = inode;
+    result->mode = (attributes & 0x10)
+        ? 0040000 | 0755
+        : 0100000 | ((attributes & 0x01) ? 0444 : 0644);
+    result->link_count = 1;
+    result->size = (int32_t)size;
+    result->block_size = 512;
+    result->blocks = (int32_t)((size + 511) / 512);
+    return 1;
+}
+
+static int32_t realtime_seconds(void) {
+    rtc_time_t time;
+    if (!rtc_read_time(&time) || time.year < 1970) {
+        return -1;
+    }
+
+    uint64_t days = 0;
+    for (uint32_t year = 1970; year < time.year; year++) {
+        int leap = !(year % 4) && ((year % 100) || !(year % 400));
+        days += leap ? 366 : 365;
+    }
+    static const uint16_t days_before_month[12] = {
+        0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334
+    };
+    days += days_before_month[time.month - 1];
+    if (time.month > 2 && !(time.year % 4) &&
+        ((time.year % 100) || !(time.year % 400))) {
+        days++;
+    }
+    days += time.day - 1;
+
+    uint64_t seconds = days * 86400 +
+        (uint32_t)time.hour * 3600 +
+        (uint32_t)time.minute * 60 + time.second;
+    return seconds <= 0x7FFFFFFFU ? (int32_t)seconds : -1;
+}
+
+static int build_user_timeval(user_timeval_t* value) {
+    uint32_t frequency = timer_get_frequency();
+    int32_t seconds = realtime_seconds();
+    if (seconds < 0 || !frequency) {
+        return 0;
+    }
+    value->seconds = seconds;
+    value->microseconds =
+        (int32_t)(((uint64_t)(timer_get_ticks() % frequency) * 1000000) /
+                  frequency);
+    return 1;
+}
 
 void syscall_set_foreground_pid(int pid) {
+    int redraw_terminal = !pid && foreground_video_active;
+    if (keyboard_focus_pid) {
+        task_keyboard_clear(keyboard_focus_pid);
+    }
+    keyboard_focus_pid = 0;
     foreground_pid = pid;
+    foreground_video_active = 0;
+    if (pid) {
+        task_keyboard_clear(pid);
+    } else if (redraw_terminal) {
+        terminal_refresh();
+    }
+}
+
+int syscall_keyboard_event(uint16_t key, int pressed, char character) {
+    int target_pid = window_manager_input_pid();
+    if (!target_pid) {
+        target_pid = foreground_pid;
+    }
+    if (!target_pid) {
+        return 0;
+    }
+
+    if (keyboard_focus_pid != target_pid) {
+        if (keyboard_focus_pid) {
+            task_keyboard_clear(keyboard_focus_pid);
+        }
+        task_keyboard_clear(target_pid);
+        keyboard_focus_pid = target_pid;
+    }
+    task_key_event_t event = {
+        .key = key,
+        .pressed = (uint8_t)(pressed != 0),
+        .character = (uint8_t)character
+    };
+    task_keyboard_feed(target_pid, &event);
+    return 1;
 }
 
 int syscall_console_input(char character) {
+    if (window_manager_input_pid()) {
+        return 1;
+    }
     if (!foreground_pid) {
         return 0;
     }
 
     task_stdin_feed(foreground_pid, character);
+    if (foreground_video_active) {
+        return 1;
+    }
     if (character == '\n') {
         terminal_putchar('\n');
     } else if (character == '\b') {
@@ -99,7 +261,7 @@ static int close_user_file(user_file_t* file) {
         kfree(file->contents);
     }
     memset(file, 0, sizeof(*file));
-    return success;
+    return success ? 0 : -(int)USER_EIO;
 }
 
 static void close_task_files(int pid) {
@@ -112,17 +274,19 @@ static void close_task_files(int pid) {
 
 static int open_user_file(uint32_t user_path, uint32_t flags) {
     char path[USER_FILE_NAME_MAX];
-    if (!copy_user_string(user_path, path, sizeof(path)) ||
-        (flags & ~(SYSCALL_O_ACCMODE | SYSCALL_O_CREAT |
+    if (!copy_user_string(user_path, path, sizeof(path))) {
+        return -(int)USER_EFAULT;
+    }
+    if ((flags & ~(SYSCALL_O_ACCMODE | SYSCALL_O_CREAT |
                    SYSCALL_O_TRUNC | SYSCALL_O_APPEND)) ||
         (flags & SYSCALL_O_ACCMODE) > SYSCALL_O_RDWR ||
         ((flags & SYSCALL_O_TRUNC) &&
          (flags & SYSCALL_O_ACCMODE) == SYSCALL_O_RDONLY)) {
-        return -1;
+        return -(int)USER_EINVAL;
     }
     char resolved_path[USER_FILE_NAME_MAX];
     if (!vfs_resolve_path(path, resolved_path, sizeof(resolved_path))) {
-        return -1;
+        return -(int)USER_ENOENT;
     }
     memcpy(path, resolved_path, strlen(resolved_path) + 1);
 
@@ -134,7 +298,7 @@ static int open_user_file(uint32_t user_path, uint32_t flags) {
         }
     }
     if (slot == USER_FILE_COUNT) {
-        return -1;
+        return -(int)USER_EMFILE;
     }
 
     void* contents = 0;
@@ -143,41 +307,42 @@ static int open_user_file(uint32_t user_path, uint32_t flags) {
     if (!exists) {
         if (!(flags & SYSCALL_O_CREAT) ||
             !vfs_write_file(path, 0, 0)) {
-            return -1;
+            return (flags & SYSCALL_O_CREAT)
+                ? -(int)USER_EIO : -(int)USER_ENOENT;
         }
         exists = vfs_read_file(path, &contents, &size);
         if (!exists) {
-            return -1;
+            return -(int)USER_EIO;
         }
     }
     if ((flags & SYSCALL_O_TRUNC) &&
         !vfs_write_file(path, 0, 0)) {
         kfree(contents);
-        return -1;
+        return -(int)USER_EIO;
     }
     if (flags & SYSCALL_O_TRUNC) {
         kfree(contents);
         contents = (uint8_t*)kmalloc(1);
         size = 0;
         if (!contents) {
-            return -1;
+            return -(int)USER_ENOMEM;
         }
     }
     if (size > USER_FILE_MAX_SIZE) {
         kfree(contents);
-        return -1;
+        return -(int)USER_EOVERFLOW;
     }
     if (!size && !contents) {
         contents = (uint8_t*)kmalloc(1);
         if (!contents) {
-            return -1;
+            return -(int)USER_ENOMEM;
         }
     }
 
     user_file_t* file = &user_files[slot];
     if (!vfs_track_open(path)) {
         kfree(contents);
-        return -1;
+        return -(int)USER_EBUSY;
     }
     file->owner_pid = current_task->pid;
     file->flags = flags;
@@ -191,10 +356,12 @@ static int open_user_file(uint32_t user_path, uint32_t flags) {
 
 static int write_user_file(user_file_t* file, const uint8_t* source,
                            uint32_t count) {
-    if ((file->flags & SYSCALL_O_ACCMODE) == SYSCALL_O_RDONLY ||
-        file->position > USER_FILE_MAX_SIZE ||
+    if ((file->flags & SYSCALL_O_ACCMODE) == SYSCALL_O_RDONLY) {
+        return -(int)USER_EACCES;
+    }
+    if (file->position > USER_FILE_MAX_SIZE ||
         count > USER_FILE_MAX_SIZE - file->position) {
-        return -1;
+        return -(int)USER_EFBIG;
     }
     if (file->flags & SYSCALL_O_APPEND) {
         file->position = file->size;
@@ -208,13 +375,13 @@ static int write_user_file(user_file_t* file, const uint8_t* source,
                 ? USER_FILE_MAX_SIZE
                 : capacity * 2;
             if (next == capacity) {
-                return -1;
+                return -(int)USER_EFBIG;
             }
             capacity = next;
         }
         uint8_t* replacement = (uint8_t*)kmalloc(capacity);
         if (!replacement) {
-            return -1;
+            return -(int)USER_ENOMEM;
         }
         memcpy(replacement, file->contents, file->size);
         kfree(file->contents);
@@ -233,7 +400,7 @@ static int write_user_file(user_file_t* file, const uint8_t* source,
 
 static int seek_user_file(user_file_t* file, int32_t offset, int whence) {
     if (!file) {
-        return -1;
+        return -(int)USER_EBADF;
     }
 
     int64_t base;
@@ -244,11 +411,11 @@ static int seek_user_file(user_file_t* file, int32_t offset, int whence) {
     } else if (whence == SYSCALL_SEEK_END) {
         base = file->size;
     } else {
-        return -1;
+        return -(int)USER_EINVAL;
     }
     int64_t position = base + offset;
     if (position < 0 || position > USER_FILE_MAX_SIZE) {
-        return -1;
+        return -(int)USER_EINVAL;
     }
     file->position = (uint32_t)position;
     return (int)file->position;
@@ -256,16 +423,18 @@ static int seek_user_file(user_file_t* file, int32_t offset, int whence) {
 
 static int spawn_user_process(uint32_t user_path, uint32_t user_argv,
                               uint32_t argc) {
-    if (!current_task || !argc || argc > SYSCALL_SPAWN_MAX_ARGS ||
-        !user_argv) {
-        return -1;
+    if (!current_task || !argc || argc > SYSCALL_SPAWN_MAX_ARGS) {
+        return -(int)USER_E2BIG;
+    }
+    if (!user_argv) {
+        return -(int)USER_EFAULT;
     }
 
     char path[USER_FILE_NAME_MAX];
     char arguments[SYSCALL_SPAWN_MAX_ARGS][SYSCALL_SPAWN_MAX_ARG_LENGTH];
     const char* argument_pointers[SYSCALL_SPAWN_MAX_ARGS];
     if (!copy_user_string(user_path, path, sizeof(path))) {
-        return -1;
+        return -(int)USER_EFAULT;
     }
     while (path[0] == '.' && path[1] == '/') {
         memmove(path, path + 2, strlen(path + 2) + 1);
@@ -277,39 +446,50 @@ static int spawn_user_process(uint32_t user_path, uint32_t user_argv,
         if (pointer_address > UINT32_MAX ||
             !paging_user_range_valid((uint32_t)pointer_address,
                                      sizeof(uint32_t))) {
-            return -1;
+            return -(int)USER_EFAULT;
         }
         uint32_t user_argument =
             *(const uint32_t*)(uint32_t)pointer_address;
         if (!copy_user_string(user_argument, arguments[i],
                               sizeof(arguments[i]))) {
-            return -1;
+            return -(int)USER_EFAULT;
         }
         argument_pointers[i] = arguments[i];
     }
 
-    void* image;
+    const void* image = 0;
+    void* owned_image = 0;
     size_t image_size;
-    if (!vfs_read_file(path, &image, &image_size)) {
-        return -1;
+    if (vfs_read_file(path, &owned_image, &image_size)) {
+        image = owned_image;
+    } else {
+        uint32_t built_in_size = 0;
+        if (!kernel_builtin_app(path, &image, &built_in_size)) {
+            return -(int)USER_ENOENT;
+        }
+        image_size = built_in_size;
     }
     int process_id = -1;
     int created = task_create_elf(image, image_size, (int)argc,
                                   argument_pointers, current_task->pid,
                                   &process_id);
-    kfree(image);
-    return created ? process_id : -1;
+    if (owned_image) {
+        kfree(owned_image);
+    }
+    return created ? process_id : -(int)USER_ENOEXEC;
 }
 
 static int set_user_heap_break(uint32_t requested) {
     if (!current_task || !current_task->heap_start) {
-        return -1;
+        return -(int)USER_ENOMEM;
     }
     if (!requested) {
         return (int)current_task->heap_break;
     }
-    if (requested < current_task->heap_start || requested > 0x70000000U) {
-        return -1;
+    if (requested < current_task->heap_start ||
+        requested > 0x70000000U ||
+        requested - current_task->heap_start > USER_HEAP_MAX_SIZE) {
+        return -(int)USER_ENOMEM;
     }
 
     uint32_t old_break = current_task->heap_break;
@@ -340,7 +520,7 @@ static int set_user_heap_break(uint32_t requested) {
                 (void)paging_unmap_user_page_in(current_task->page_directory,
                                                 page);
             }
-            return -1;
+            return -(int)USER_ENOMEM;
         }
     } else {
         for (uint32_t page = new_page_end; page < old_page_end;
@@ -450,23 +630,45 @@ void irq_handler(regs_t *r) {
 
         switch (r->eax) {
         case SYSCALL_WRITE:
+            if (ring3_test_state && current_task->user_test_state &&
+                (uint32_t)current_task->pid == ring3_test_state->pid &&
+                current_task->user_test_state->result ==
+                    RING3_TEST_BYPASSED) {
+                ring3_test_state->result = RING3_TEST_BYPASSED;
+            }
             if (!r->edx) {
                 r->eax = 0;
                 return;
             }
-            if (r->edx > SYSCALL_MAX_IO ||
-                !paging_user_range_valid(r->ecx, r->edx)) {
-                r->eax = (uint32_t)-1;
+            if (r->edx > SYSCALL_MAX_IO) {
+                r->eax = (uint32_t)-USER_EINVAL;
+            } else if (!paging_user_range_valid(r->ecx, r->edx)) {
+                r->eax = (uint32_t)-USER_EFAULT;
             } else if (r->ebx == SYSCALL_STDOUT ||
                        r->ebx == SYSCALL_STDERR) {
-                terminal_write((const char*)r->ecx, r->edx);
-                r->eax = r->edx;
+                if (window_manager_has_window(current_task->pid)) {
+                    if (!serial_is_available()) {
+                        r->eax = (uint32_t)-USER_EIO;
+                    } else {
+                        r->eax = serial_write((const char*)r->ecx, r->edx);
+                    }
+                } else {
+                    int queued = window_manager_terminal_output(
+                        current_task->parent_pid, (const void*)r->ecx,
+                        r->edx);
+                    if (queued != -1) {
+                        r->eax = (uint32_t)queued;
+                    } else {
+                        terminal_write((const char*)r->ecx, r->edx);
+                        r->eax = r->edx;
+                    }
+                }
             } else {
                 user_file_t* file = user_file_for((int)r->ebx);
                 r->eax = file
                     ? (uint32_t)write_user_file(
                           file, (const uint8_t*)r->ecx, r->edx)
-                    : (uint32_t)-1;
+                    : (uint32_t)-USER_EBADF;
             }
             return;
         case SYSCALL_EXIT:
@@ -475,20 +677,29 @@ void irq_handler(regs_t *r) {
             r->eax = 0;
             return;
         case SYSCALL_READ: {
-            if (r->edx > SYSCALL_MAX_IO ||
-                (r->edx &&
-                 !paging_user_range_writable(r->ecx, r->edx))) {
-                r->eax = (uint32_t)-1;
+            if (r->edx > SYSCALL_MAX_IO) {
+                r->eax = (uint32_t)-USER_EINVAL;
+                return;
+            }
+            if (r->edx &&
+                !paging_user_range_writable(r->ecx, r->edx)) {
+                r->eax = (uint32_t)-USER_EFAULT;
                 return;
             }
             if (r->ebx == 0) {
                 r->eax = (uint32_t)task_read_stdin(r->ecx, r->edx);
+                if ((int32_t)r->eax == -1) {
+                    r->eax = (uint32_t)-USER_EFAULT;
+                }
                 return;
             }
             user_file_t* file = user_file_for((int)r->ebx);
-            if (!file ||
-                (file->flags & SYSCALL_O_ACCMODE) == SYSCALL_O_WRONLY) {
-                r->eax = (uint32_t)-1;
+            if (!file) {
+                r->eax = (uint32_t)-USER_EBADF;
+                return;
+            }
+            if ((file->flags & SYSCALL_O_ACCMODE) == SYSCALL_O_WRONLY) {
+                r->eax = (uint32_t)-USER_EACCES;
                 return;
             }
             uint32_t available = file->size - file->position;
@@ -512,9 +723,8 @@ void irq_handler(regs_t *r) {
                 return;
             }
             user_file_t* file = user_file_for(descriptor);
-            r->eax = file
-                ? (uint32_t)(close_user_file(file) ? 0 : -1)
-                : (uint32_t)-1;
+            r->eax = file ? (uint32_t)close_user_file(file)
+                          : (uint32_t)-USER_EBADF;
             return;
         }
         case SYSCALL_BRK:
@@ -530,17 +740,376 @@ void irq_handler(regs_t *r) {
             return;
         case SYSCALL_WAITPID:
             if (r->edx) {
-                r->eax = (uint32_t)-1;
+                r->eax = (uint32_t)-USER_EINVAL;
+            } else if (r->ecx &&
+                       !paging_user_range_writable(r->ecx, sizeof(int))) {
+                r->eax = (uint32_t)-USER_EFAULT;
             } else {
                 r->eax = (uint32_t)task_wait_process(
                     (int)r->ebx, r->ecx);
+                if ((int32_t)r->eax == -1) {
+                    r->eax = (uint32_t)-USER_ECHILD;
+                }
             }
             return;
         case SYSCALL_GETPID:
             r->eax = (uint32_t)current_task->pid;
             return;
+        case SYSCALL_STAT: {
+            char path[USER_FILE_NAME_MAX];
+            user_stat_t status;
+            if (!copy_user_string(r->ebx, path, sizeof(path)) ||
+                !paging_user_range_writable(r->ecx, sizeof(status))) {
+                r->eax = (uint32_t)-USER_EFAULT;
+                return;
+            }
+            if (!build_user_stat(path, &status)) {
+                r->eax = (uint32_t)-USER_ENOENT;
+                return;
+            }
+            r->eax = paging_copy_to_user_in(
+                current_task->page_directory, r->ecx, &status,
+                sizeof(status)) ? 0 : (uint32_t)-USER_EFAULT;
+            return;
+        }
+        case SYSCALL_FSTAT: {
+            user_stat_t status;
+            if (!paging_user_range_writable(r->ecx, sizeof(status))) {
+                r->eax = (uint32_t)-USER_EFAULT;
+                return;
+            }
+            memset(&status, 0, sizeof(status));
+            if (r->ebx <= 2) {
+                status.mode = 0020000 | 0666;
+                status.link_count = 1;
+                status.block_size = 512;
+            } else {
+                user_file_t* file = user_file_for((int)r->ebx);
+                if (!file) {
+                    r->eax = (uint32_t)-USER_EBADF;
+                    return;
+                }
+                if (!build_user_stat(file->path, &status)) {
+                    r->eax = (uint32_t)-USER_EIO;
+                    return;
+                }
+                status.size = (int32_t)file->size;
+                status.blocks = (int32_t)((file->size + 511) / 512);
+            }
+            r->eax = paging_copy_to_user_in(
+                current_task->page_directory, r->ecx, &status,
+                sizeof(status)) ? 0 : (uint32_t)-USER_EFAULT;
+            return;
+        }
+        case SYSCALL_GETTIMEOFDAY: {
+            user_timeval_t value;
+            user_timezone_t timezone = {0, 0};
+            if (!r->ebx ||
+                !paging_user_range_writable(r->ebx, sizeof(value)) ||
+                (r->ecx &&
+                 !paging_user_range_writable(r->ecx, sizeof(timezone)))) {
+                r->eax = (uint32_t)-USER_EFAULT;
+                return;
+            }
+            if (!build_user_timeval(&value)) {
+                r->eax = (uint32_t)-USER_EIO;
+                return;
+            }
+            if (!paging_copy_to_user_in(current_task->page_directory,
+                                        r->ebx, &value, sizeof(value)) ||
+                (r->ecx &&
+                 !paging_copy_to_user_in(current_task->page_directory,
+                                         r->ecx, &timezone,
+                                         sizeof(timezone)))) {
+                r->eax = (uint32_t)-USER_EFAULT;
+                return;
+            }
+            r->eax = 0;
+            return;
+        }
+        case SYSCALL_CLOCK_GETTIME: {
+            user_timespec_t value;
+            if (!paging_user_range_writable(r->ecx, sizeof(value))) {
+                r->eax = (uint32_t)-USER_EFAULT;
+                return;
+            }
+            if (r->ebx == 0) {
+                user_timeval_t timeval;
+                if (!build_user_timeval(&timeval)) {
+                    r->eax = (uint32_t)-USER_EIO;
+                    return;
+                }
+                value.seconds = timeval.seconds;
+                value.nanoseconds = timeval.microseconds * 1000;
+            } else if (r->ebx == 1) {
+                uint32_t frequency = timer_get_frequency();
+                if (!frequency) {
+                    r->eax = (uint32_t)-USER_EIO;
+                    return;
+                }
+                uint32_t ticks = timer_get_ticks();
+                value.seconds = (int32_t)(ticks / frequency);
+                value.nanoseconds = (int32_t)(
+                    ((uint64_t)(ticks % frequency) * 1000000000) /
+                    frequency);
+            } else {
+                r->eax = (uint32_t)-USER_EINVAL;
+                return;
+            }
+            r->eax = paging_copy_to_user_in(
+                current_task->page_directory, r->ecx, &value,
+                sizeof(value)) ? 0 : (uint32_t)-USER_EFAULT;
+            return;
+        }
+        case SYSCALL_VIDEO_INFO: {
+            video_info_t info;
+            if (!paging_user_range_writable(r->ebx, sizeof(info))) {
+                r->eax = (uint32_t)-USER_EFAULT;
+                return;
+            }
+            if (!video_get_info(&info)) {
+                r->eax = (uint32_t)-USER_ENODEV;
+                return;
+            }
+            r->eax = paging_copy_to_user_in(
+                current_task->page_directory, r->ebx, &info,
+                sizeof(info)) ? 0 : (uint32_t)-USER_EFAULT;
+            return;
+        }
+        case SYSCALL_VIDEO_PRESENT:
+            if (foreground_pid != current_task->pid) {
+                r->eax = (uint32_t)-USER_EACCES;
+                return;
+            }
+            if (!video_is_framebuffer()) {
+                r->eax = (uint32_t)-USER_ENODEV;
+                return;
+            }
+            if (!paging_user_range_valid(r->ebx, r->ecx)) {
+                r->eax = (uint32_t)-USER_EFAULT;
+                return;
+            }
+            if (!video_present((const void*)r->ebx, r->ecx)) {
+                r->eax = (uint32_t)-USER_EINVAL;
+                return;
+            }
+            foreground_video_active = 1;
+            r->eax = 0;
+            return;
+        case SYSCALL_VIDEO_PRESENT_RECT:
+            if (foreground_pid != current_task->pid) {
+                r->eax = (uint32_t)-USER_EACCES;
+                return;
+            }
+            if (!video_is_framebuffer()) {
+                r->eax = (uint32_t)-USER_ENODEV;
+                return;
+            }
+            video_rect_t rect;
+            if (!paging_user_range_valid(r->ebx, r->ecx)) {
+                r->eax = (uint32_t)-USER_EFAULT;
+                return;
+            }
+            if (!paging_user_range_valid(r->edx, sizeof(rect))) {
+                r->eax = (uint32_t)-USER_EFAULT;
+                return;
+            }
+            memcpy(&rect, (const void*)r->edx, sizeof(rect));
+            if (!video_present_rect((const void*)r->ebx, r->ecx,
+                                    rect.x, rect.y,
+                                    rect.width, rect.height)) {
+                r->eax = (uint32_t)-USER_EINVAL;
+                return;
+            }
+            foreground_video_active = 1;
+            r->eax = 0;
+            return;
+        case SYSCALL_WINDOW_CREATE: {
+            window_create_request_t request;
+            if (!paging_user_range_valid(r->ebx, sizeof(request)) ||
+                !paging_user_range_writable(r->ecx, sizeof(uint32_t))) {
+                r->eax = (uint32_t)-USER_EFAULT;
+                return;
+            }
+            if (!video_is_framebuffer()) {
+                r->eax = (uint32_t)-USER_ENODEV;
+                return;
+            }
+            memcpy(&request, (const void*)r->ebx, sizeof(request));
+            uint32_t window_id = 0;
+            int result = window_manager_create(
+                current_task->pid, &request, &window_id);
+            if (result <= 0) {
+                r->eax = result < 0 ? (uint32_t)-USER_ENOMEM
+                                    : (uint32_t)-USER_EINVAL;
+                return;
+            }
+            if (!paging_copy_to_user_in(current_task->page_directory,
+                                        r->ecx, &window_id,
+                                        sizeof(window_id))) {
+                window_manager_destroy(current_task->pid, window_id);
+                r->eax = (uint32_t)-USER_EFAULT;
+                return;
+            }
+            foreground_video_active = 1;
+            r->eax = 0;
+            return;
+        }
+        case SYSCALL_WINDOW_DESTROY:
+            r->eax = window_manager_destroy(
+                current_task->pid, r->ebx)
+                ? 0 : (uint32_t)-USER_EBADF;
+            return;
+        case SYSCALL_WINDOW_PRESENT: {
+            if (!paging_user_range_valid(r->ecx, r->edx)) {
+                r->eax = (uint32_t)-USER_EFAULT;
+                return;
+            }
+            int result = window_manager_present(
+                current_task->pid, r->ebx, r->ecx, r->edx);
+            r->eax = result > 0 ? 0
+                : result < 0 ? (uint32_t)-USER_ENOMEM
+                : (uint32_t)-USER_EINVAL;
+            if (result > 0) {
+                foreground_video_active = 1;
+            }
+            return;
+        }
+        case SYSCALL_WINDOW_PRESENT_RECT: {
+            struct {
+                uint32_t x;
+                uint32_t y;
+                uint32_t width;
+                uint32_t height;
+            } rectangle;
+            if (!paging_user_range_valid(r->esi, sizeof(rectangle)) ||
+                !paging_user_range_valid(r->ecx, r->edx)) {
+                r->eax = (uint32_t)-USER_EFAULT;
+                return;
+            }
+            memcpy(&rectangle, (const void*)r->esi, sizeof(rectangle));
+            int result = window_manager_present_rect(
+                current_task->pid, r->ebx, r->ecx, r->edx,
+                rectangle.x, rectangle.y,
+                rectangle.width, rectangle.height);
+            r->eax = result > 0 ? 0
+                : result < 0 ? (uint32_t)-USER_ENOMEM
+                : (uint32_t)-USER_EINVAL;
+            return;
+        }
+        case SYSCALL_WINDOW_POLL_EVENT:
+            r->eax = (uint32_t)window_manager_poll_event(
+                current_task->pid, r->ebx);
+            if ((int32_t)r->eax == -1) {
+                r->eax = (uint32_t)-USER_EFAULT;
+            }
+            return;
+        case SYSCALL_TERMINAL_OUTPUT_READ:
+            if (!r->ecx) {
+                r->eax = 0;
+                return;
+            }
+            if (r->ecx > SYSCALL_MAX_IO) {
+                r->eax = (uint32_t)-USER_EINVAL;
+                return;
+            }
+            if (!paging_user_range_writable(r->ebx, r->ecx)) {
+                r->eax = (uint32_t)-USER_EFAULT;
+                return;
+            }
+            r->eax = (uint32_t)window_manager_terminal_read(
+                current_task->pid, r->ebx, r->ecx);
+            return;
+        case SYSCALL_SHELL_EXECUTE: {
+            char command[256];
+            if (!copy_user_string(r->ebx, command, sizeof(command))) {
+                r->eax = (uint32_t)-USER_EFAULT;
+                return;
+            }
+            int result = shell_execute_gui(current_task->pid, command);
+            r->eax = result > 0 ? 0
+                : result < 0 ? (uint32_t)result
+                : (uint32_t)-USER_EBUSY;
+            return;
+        }
+        case SYSCALL_VIDEO_FONT: {
+            uint8_t font[256 * 16];
+            if (!paging_user_range_writable(r->ebx, sizeof(font))) {
+                r->eax = (uint32_t)-USER_EFAULT;
+                return;
+            }
+            if (!video_get_font(font, sizeof(font))) {
+                r->eax = (uint32_t)-USER_ENODEV;
+                return;
+            }
+            r->eax = paging_copy_to_user_in(
+                current_task->page_directory, r->ebx,
+                font, sizeof(font)) ? 0 : (uint32_t)-USER_EFAULT;
+            return;
+        }
+        case SYSCALL_KEY_POLL:
+            if (foreground_pid != current_task->pid &&
+                window_manager_input_pid() != current_task->pid) {
+                r->eax = (uint32_t)-USER_EACCES;
+                return;
+            }
+            r->eax = (uint32_t)task_keyboard_poll(r->ebx);
+            if ((int32_t)r->eax == -1) {
+                r->eax = (uint32_t)-USER_EFAULT;
+            }
+            return;
+        case SYSCALL_KEY_IS_DOWN:
+            if (foreground_pid != current_task->pid &&
+                window_manager_input_pid() != current_task->pid) {
+                r->eax = (uint32_t)-USER_EACCES;
+                return;
+            }
+            if (r->ebx >= 512) {
+                r->eax = (uint32_t)-USER_EINVAL;
+                return;
+            }
+            r->eax = (uint32_t)task_keyboard_is_down((uint16_t)r->ebx);
+            return;
+        case SYSCALL_NANOSLEEP: {
+            user_timespec_t request;
+            if (!paging_user_range_valid(r->ebx, sizeof(request)) ||
+                (r->ecx &&
+                 !paging_user_range_writable(r->ecx, sizeof(request)))) {
+                r->eax = (uint32_t)-USER_EFAULT;
+                return;
+            }
+            memcpy(&request, (const void*)r->ebx, sizeof(request));
+            if (request.seconds < 0 || request.nanoseconds < 0 ||
+                request.nanoseconds >= 1000000000) {
+                r->eax = (uint32_t)-USER_EINVAL;
+                return;
+            }
+            uint32_t frequency = timer_get_frequency();
+            uint64_t ticks = (uint64_t)(uint32_t)request.seconds *
+                frequency;
+            ticks += ((uint64_t)(uint32_t)request.nanoseconds *
+                      frequency + 999999999) / 1000000000;
+            if (!frequency || ticks > 0x7FFFFFFFU) {
+                r->eax = (uint32_t)-USER_EINVAL;
+                return;
+            }
+            if (ticks) {
+                task_sleep_ticks(ticks);
+            }
+            if (r->ecx) {
+                user_timespec_t remaining = {0, 0};
+                if (!paging_copy_to_user_in(current_task->page_directory,
+                                            r->ecx, &remaining,
+                                            sizeof(remaining))) {
+                    r->eax = (uint32_t)-USER_EFAULT;
+                    return;
+                }
+            }
+            r->eax = 0;
+            return;
+        }
         default:
-            r->eax = (uint32_t)-1;
+            r->eax = (uint32_t)-USER_ENOSYS;
             return;
         }
     }
@@ -561,6 +1130,10 @@ void irq_handler(regs_t *r) {
             asm volatile("mov %%cr2, %0" : "=r"(faulting_address));
             if (faulting_address == 0x00100000) {
                 current_task->user_test_state->result = RING3_TEST_BLOCKED;
+                if (ring3_test_state &&
+                    (uint32_t)current_task->pid == ring3_test_state->pid) {
+                    ring3_test_state->result = RING3_TEST_BLOCKED;
+                }
                 r->eip = 0x40000000 +
                     ((uint32_t)user_probe_resume - (uint32_t)user_mode_demo_start);
                 return;
@@ -631,15 +1204,14 @@ void irq_handler(regs_t *r) {
         printf("------------------------------------------------------------------\n");
         printf("System halted. Please restart your virtual machine.");
 
-        // Намертво останавливаем процессор x86
-        while (1) {
-            asm volatile("cli; hlt");
-        }
+        /* Delegate the architecture-specific fatal halt to the HAL. */
+        hal_cpu_halt();
     }
     
     // Обработка таймера
     if (r->int_no == 32) {
         timer_handler(); 
+        task_wake_timers(timer_get_ticks());
         
         // ВАЖНО: Если многозадачность активна, сохраняем текущий ESP прерванного процессора в PCB
         if (current_task != NULL) {

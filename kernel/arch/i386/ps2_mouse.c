@@ -1,5 +1,6 @@
 #include <kernel/io.h>
 #include <kernel/ps2_mouse.h>
+#include <kernel/video.h>
 
 #define PS2_DATA 0x60
 #define PS2_STATUS 0x64
@@ -9,8 +10,8 @@
 #define PS2_AUXILIARY_DATA 0x20
 #define PS2_WAIT_LIMIT 100000U
 #define MOUSE_PACKET_SIZE 3
-#define MOUSE_MAX_X 639
-#define MOUSE_MAX_Y 399
+#define MOUSE_DEFAULT_MAX_X 639
+#define MOUSE_DEFAULT_MAX_Y 399
 
 static ps2_mouse_state_t mouse_state;
 static uint8_t packet[MOUSE_PACKET_SIZE];
@@ -68,8 +69,10 @@ static int send_mouse_byte(uint8_t value) {
 int ps2_mouse_init(void) {
     available = 0;
     packet_index = 0;
-    mouse_state.x = MOUSE_MAX_X / 2;
-    mouse_state.y = MOUSE_MAX_Y / 2;
+    uint32_t max_x = video_width() ? video_width() - 1 : MOUSE_DEFAULT_MAX_X;
+    uint32_t max_y = video_height() ? video_height() - 1 : MOUSE_DEFAULT_MAX_Y;
+    mouse_state.x = (uint16_t)(max_x / 2);
+    mouse_state.y = (uint16_t)(max_y / 2);
     mouse_state.buttons = 0;
     mouse_state.packets = 0;
 
@@ -125,15 +128,17 @@ static void decode_packet(void) {
 
     int32_t x = mouse_state.x + delta_x;
     int32_t y = mouse_state.y - delta_y;
+    uint32_t max_x = video_width() ? video_width() - 1 : MOUSE_DEFAULT_MAX_X;
+    uint32_t max_y = video_height() ? video_height() - 1 : MOUSE_DEFAULT_MAX_Y;
     if (x < 0) {
         x = 0;
-    } else if (x > MOUSE_MAX_X) {
-        x = MOUSE_MAX_X;
+    } else if ((uint32_t)x > max_x) {
+        x = (int32_t)max_x;
     }
     if (y < 0) {
         y = 0;
-    } else if (y > MOUSE_MAX_Y) {
-        y = MOUSE_MAX_Y;
+    } else if ((uint32_t)y > max_y) {
+        y = (int32_t)max_y;
     }
     mouse_state.x = (uint16_t)x;
     mouse_state.y = (uint16_t)y;

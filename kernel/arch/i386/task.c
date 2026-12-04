@@ -1,9 +1,12 @@
 #include <kernel/task.h>
+#include <kernel/window.h>
 #include <kernel/heap.h>
 #include <kernel/pmm.h>
 #include <kernel/paging.h>
 #include <kernel/gdt.h>
 #include <kernel/idt.h>
+#include <kernel/timer.h>
+#include <kernel/hal.h>
 #include <string.h>
 
 #define PAGE_SIZE 4096U
@@ -15,6 +18,7 @@
 #define ELF_USER_STACK_TOP 0xBFFFF000U
 #define ELF_USER_LIMIT ELF_USER_STACK_ADDRESS
 #define ELF_HEAP_LIMIT 0x70000000U
+#define ELF_MAX_IMAGE_MEMORY (16U * 1024U * 1024U)
 #define KERNEL_STACK_SIZE 8192U
 #define IDENTITY_MAP_SIZE 0x02000000U
 #define ELF_PT_LOAD 1U
@@ -73,9 +77,7 @@ static void task_exit(void) {
     }
 
     task_yield();
-    for (;;) {
-        asm volatile("cli; hlt");
-    }
+    hal_cpu_halt();
 }
 
 static task_t* task_allocate(void) {
@@ -351,6 +353,7 @@ int task_create_elf(const void* image, size_t image_size, int argc,
 
     int has_loadable_segment = 0;
     int entry_is_executable = 0;
+    uint64_t loadable_memory = 0;
     uint32_t image_end = USER_CODE_ADDRESS;
     for (uint32_t i = 0; i < header.program_header_count; i++) {
         elf32_program_header_t program;
@@ -378,6 +381,11 @@ int task_create_elf(const void* image, size_t image_size, int argc,
         }
         if (!program.memory_size) {
             continue;
+        }
+        loadable_memory += program.memory_size;
+        if (loadable_memory > ELF_MAX_IMAGE_MEMORY) {
+            task_discard_unqueued(task, 0, 0, 0, address_space);
+            return 0;
         }
         has_loadable_segment = 1;
         if (memory_end > image_end) {
@@ -514,6 +522,77 @@ static task_t* task_find(int pid) {
     return 0;
 }
 
+void task_keyboard_feed(int pid, const task_key_event_t* event) {
+    task_t* task = task_find(pid);
+    if (!task || !event || task->state == TASK_ZOMBIE) {
+        return;
+    }
+
+    if (event->key < sizeof(task->key_state) * 8) {
+        uint8_t mask = (uint8_t)(1U << (event->key & 7));
+        uint8_t* state = &task->key_state[event->key >> 3];
+        if (event->pressed) {
+            *state |= mask;
+        } else {
+            *state &= (uint8_t)~mask;
+        }
+    }
+
+    if (task->key_event_count == TASK_KEY_EVENT_CAPACITY) {
+        task->key_event_head =
+            (task->key_event_head + 1) % TASK_KEY_EVENT_CAPACITY;
+        task->key_event_count--;
+        if (task->key_event_dropped != UINT16_MAX) {
+            task->key_event_dropped++;
+        }
+    }
+    uint8_t tail = (task->key_event_head + task->key_event_count) %
+        TASK_KEY_EVENT_CAPACITY;
+    task->key_events[tail] = *event;
+    task->key_event_count++;
+}
+
+void task_keyboard_clear(int pid) {
+    task_t* task = task_find(pid);
+    if (task) {
+        task->key_event_head = 0;
+        task->key_event_count = 0;
+        task->key_event_dropped = 0;
+        memset(task->key_state, 0, sizeof(task->key_state));
+    }
+}
+
+int task_keyboard_poll(uint32_t user_event_address) {
+    if (!current_task ||
+        !paging_user_range_writable(user_event_address,
+                                    sizeof(task_key_event_t))) {
+        return -1;
+    }
+    if (!current_task->key_event_count) {
+        return 0;
+    }
+
+    task_key_event_t event =
+        current_task->key_events[current_task->key_event_head];
+    event.dropped = current_task->key_event_dropped;
+    if (!paging_copy_to_user_in(current_task->page_directory,
+                                user_event_address, &event, sizeof(event))) {
+        return -1;
+    }
+    current_task->key_event_head =
+        (current_task->key_event_head + 1) % TASK_KEY_EVENT_CAPACITY;
+    current_task->key_event_count--;
+    current_task->key_event_dropped = 0;
+    return 1;
+}
+
+int task_keyboard_is_down(uint16_t key) {
+    if (!current_task || key >= sizeof(current_task->key_state) * 8) {
+        return -1;
+    }
+    return (current_task->key_state[key >> 3] & (1U << (key & 7))) != 0;
+}
+
 static int task_exit_history_find(int pid, int parent_pid, int* status) {
     for (uint32_t i = 0; i < TASK_EXIT_HISTORY_SIZE; i++) {
         if (exit_history[i].pid == pid &&
@@ -534,6 +613,7 @@ void task_process_exit(int status) {
 
     current_task->exit_status = status;
     current_task->state = TASK_ZOMBIE;
+    window_manager_process_exit(current_task->pid);
     task_exit_record_t* record =
         &exit_history[exit_history_next++ % TASK_EXIT_HISTORY_SIZE];
     record->pid = current_task->pid;
@@ -794,11 +874,36 @@ void task_start(void) {
 
     current_task->state = TASK_ZOMBIE;
     task_start_asm();
-    for (;;) {
-        asm volatile("cli; hlt");
-    }
+    hal_cpu_halt();
 }
 
 void task_yield(void) {
     asm volatile("int $0x81" : : : "memory");
+}
+
+void task_sleep_ticks(uint32_t ticks) {
+    if (!current_task || !ticks) {
+        return;
+    }
+
+    current_task->wake_tick = timer_get_ticks() + ticks;
+    current_task->wait_kind = TASK_WAIT_TIMER;
+    current_task->state = TASK_BLOCKED;
+}
+
+void task_wake_timers(uint32_t ticks) {
+    if (!ready_queue_head) {
+        return;
+    }
+
+    task_t* task = ready_queue_head;
+    do {
+        if (task->state == TASK_BLOCKED &&
+            task->wait_kind == TASK_WAIT_TIMER &&
+            (int32_t)(ticks - task->wake_tick) >= 0) {
+            task->wait_kind = TASK_WAIT_NONE;
+            task->state = TASK_READY;
+        }
+        task = task->next;
+    } while (task != ready_queue_head);
 }
