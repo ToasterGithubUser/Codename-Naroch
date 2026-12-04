@@ -172,7 +172,7 @@ user_probe_resume:
     movl $0x40004000, %ecx
     movl $1, %edx
     int $0x80
-    cmpl $-1, %eax
+    cmpl $-14, %eax
     jne 7f
     call 8f
 8:
@@ -193,7 +193,7 @@ user_probe_resume:
 
     movl $0xFFFFFFFF, %eax
     int $0x80
-    cmpl $-1, %eax
+    cmpl $-38, %eax
     jne 11f
     call 12f
 12:

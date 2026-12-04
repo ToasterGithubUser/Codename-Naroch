@@ -28,6 +28,19 @@ EOF
 # -------------------------------------
 
 export MAKE=${MAKE:-make}
+export PATH="$HOME/opt/cross/bin:$PATH"
+
+for PROJECT in $PROJECTS; do
+  (cd "$PROJECT" && DESTDIR="$SYSROOT" $MAKE install)
+done
+
+mkdir -p "$SYSROOT/boot/apps"
+./compile-elf.sh -o "$SYSROOT/boot/apps/desktop.elf" \
+  examples/classic_desktop.c
+./compile-elf.sh -o "$SYSROOT/boot/apps/terminal.elf" \
+  examples/gui_terminal.c
+./compile-elf.sh -o "$SYSROOT/boot/apps/client.elf" \
+  examples/window_client.c
 #!/bin/sh
 set -e
 . ./headers.sh

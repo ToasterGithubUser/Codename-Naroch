@@ -3,9 +3,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
-
-typedef int32_t ssize_t;
-typedef int32_t pid_t;
+#include <sys/types.h>
 
 #define SEEK_SET 0
 #define SEEK_CUR 1
@@ -19,6 +17,7 @@ ssize_t read(int file_descriptor, void* buffer, size_t count);
 ssize_t write(int file_descriptor, const void* buffer, size_t count);
 int close(int file_descriptor);
 int32_t lseek(int file_descriptor, int32_t offset, int whence);
+int isatty(int file_descriptor);
 pid_t spawn(const char* path, char* const arguments[]);
 pid_t waitpid(pid_t process_id, int* status, int options);
 pid_t getpid(void);

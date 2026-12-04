@@ -25,6 +25,8 @@ int paging_copy_to_user_in(uint32_t* address_space, uint32_t destination,
                            const void* source, uint32_t length);
 int paging_map_kernel_mmio(uint32_t virtual_address,
                            uint32_t physical_address, uint32_t length);
+/* Allocate physical pages and map them as cached kernel RAM at boot time. */
+void* paging_alloc_kernel_pages(uint32_t virtual_address, uint32_t length);
 
 // Обработчик исключения Page Fault (INT 14)
 struct registers; // Опережающее объявление regs_t структуры из idt.h

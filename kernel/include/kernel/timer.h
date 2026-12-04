@@ -14,5 +14,6 @@ void sleep(uint32_t ms);
 
 // Возвращает текущее количество тиков с момента старта ОС
 uint32_t timer_get_ticks(void);
+uint32_t timer_get_frequency(void);
 
 #endif

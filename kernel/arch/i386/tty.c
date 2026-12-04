@@ -8,6 +8,9 @@
 #include <kernel/mutex.h>
 #include <kernel/serial.h>
 #include <kernel/video.h>
+#include <kernel/window.h>
+#include <kernel/task.h>
+#include <kernel/io.h>
 
 // Мьютекс для защиты физического экрана VGA и каретки TTY
 mutex_t tty_mutex; 
@@ -16,10 +19,8 @@ static virtual_tty_t* vterms[2];
 static int active_vterm = 0;
 static size_t terminal_width = TTY_DEFAULT_WIDTH;
 static size_t terminal_height = TTY_DEFAULT_HEIGHT;
-
-static inline void outb(uint16_t port, uint8_t val) {
-    asm volatile ("outb %0, %1" : : "a"(val), "Nd"(port));
-}
+static int terminal_capture_owner;
+static int terminal_capture_error;
 
 void tty_create_vterms(void) {
     terminal_width = video_is_framebuffer()
@@ -98,6 +99,26 @@ void tty_switch(int vterm_id) {
 virtual_tty_t* tty_get_current(void) {
     return vterms[active_vterm];
 }
+
+void terminal_refresh(void) {
+    virtual_tty_t* tty = vterms[active_vterm];
+    if (!tty) {
+        return;
+    }
+
+    for (size_t i = 0; i < terminal_width * terminal_height; i++) {
+        uint16_t cell = tty->buffer[i];
+        if (video_is_framebuffer()) {
+            video_draw_cell((uint32_t)(i % terminal_width),
+                            (uint32_t)(i / terminal_width),
+                            (uint8_t)cell, (uint8_t)(cell >> 8));
+        } else {
+            VGA_MEMORY[i] = cell;
+        }
+    }
+    terminal_update_cursor();
+}
+
 // Внутренняя функция скроллинга конкретного терминала
 static void terminal_scroll(virtual_tty_t* tty) {
     // 1. Вычисляем размер одной строки в байтах: 80 символов * 2 байта на символ (символ + атрибут цвета)
@@ -195,6 +216,16 @@ void terminal_clear(void) {
 }
 
 void terminal_putchar(char c) {
+    /* Redirect shell output only for the GUI terminal's process tree. */
+    if (terminal_capture_owner && current_task &&
+        (current_task->pid == terminal_capture_owner ||
+         current_task->parent_pid == terminal_capture_owner)) {
+        if (window_manager_terminal_output(terminal_capture_owner, &c,
+                                           sizeof(c)) < 0) {
+            terminal_capture_error = 1;
+        }
+        return;
+    }
     serial_write_char(c);
     mutex_lock(&tty_mutex); // Защищаем вывод мьютексом от Race Condition!
 
@@ -281,6 +312,25 @@ void terminal_putchar(char c) {
             mutex_unlock(&tty_mutex);
             return;
     }
+}
+
+int terminal_capture_begin(int owner_pid) {
+    if (owner_pid <= 0 || terminal_capture_owner) {
+        return 0;
+    }
+    terminal_capture_owner = owner_pid;
+    terminal_capture_error = 0;
+    return 1;
+}
+
+int terminal_capture_end(void) {
+    if (!terminal_capture_owner) {
+        return 0;
+    }
+    terminal_capture_owner = 0;
+    int success = !terminal_capture_error;
+    terminal_capture_error = 0;
+    return success;
 }
 
 void terminal_write(const char* data, size_t size) {

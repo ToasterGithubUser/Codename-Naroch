@@ -7,11 +7,6 @@ PATH="$HOME/opt/cross/bin:$PATH"
 export PATH
 . ./config.sh
 
-if [ ! -f fat16.img ]; then
-    echo "test.sh: fat16.img is required." >&2
-    exit 1
-fi
-
 ./iso.sh
 tmpdir=$(mktemp -d)
 qemu_pid=
@@ -24,14 +19,36 @@ cleanup() {
 }
 trap cleanup EXIT HUP INT TERM
 
-cp fat16.img "$tmpdir/fat16.img"
+python3 tests/create_fat32.py "$tmpdir/fat32.img"
+./compile-elf.sh -o "$tmpdir/gfxcheck.elf" tests/graphics_input_test.c
+./compile-elf.sh -o "$tmpdir/child.elf" tests/elf_child.c
+./compile-elf.sh -o "$tmpdir/desktop.elf" examples/classic_desktop.c
+./compile-elf.sh -o "$tmpdir/terminal.elf" examples/gui_terminal.c
+./compile-elf.sh -o "$tmpdir/client.elf" examples/window_client.c
+./compile-elf.sh -o "$tmpdir/wparent.elf" \
+    tests/window_parent_test.c
+./compile-elf.sh -o "$tmpdir/guishell.elf" \
+    tests/gui_shell_test.c
+./compile-elf.sh -o "$tmpdir/guichild.elf" \
+    tests/gui_shell_child.c
+printf 'not an ELF executable' > "$tmpdir/bad.elf"
+python3 tests/install_fat32.py "$tmpdir/fat32.img" \
+    gfxcheck.elf="$tmpdir/gfxcheck.elf" \
+    desktop.elf="$tmpdir/desktop.elf" \
+    terminal.elf="$tmpdir/terminal.elf" \
+    client.elf="$tmpdir/client.elf" \
+    wparent.elf="$tmpdir/wparent.elf" \
+    guishell.elf="$tmpdir/guishell.elf" \
+    guichild.elf="$tmpdir/guichild.elf" \
+    child.elf="$tmpdir/child.elf" \
+    bad.elf="$tmpdir/bad.elf"
 qemu_system="qemu-system-$(./target-triplet-to-arch.sh "$HOST")"
 serial_log="$tmpdir/serial.log"
 monitor_socket="$tmpdir/monitor.sock"
 
 "$qemu_system" \
     -boot order=d -cdrom myos.iso \
-    -drive "file=$tmpdir/fat16.img,format=raw,if=ide,index=0" \
+    -drive "file=$tmpdir/fat32.img,format=raw,if=ide,index=0" \
     -M pc -m 2G -netdev user,id=net0 -device e1000,netdev=net0 \
     -display none -serial "file:$serial_log" \
     -monitor "unix:$monitor_socket,server,nowait" -no-reboot &
@@ -70,11 +87,25 @@ def read_prompt():
     return bytes(response)
 
 read_prompt()
+time.sleep(2)
+
+# Select the text-shell GRUB entry; the desktop remains the normal default.
+monitor.sendall(b"sendkey down\n")
+read_prompt()
+monitor.sendall(b"sendkey down\n")
+read_prompt()
+monitor.sendall(b"sendkey ret\n")
+read_prompt()
 
 def send_key(key):
     monitor.sendall(("sendkey " + key + "\n").encode())
     read_prompt()
     time.sleep(0.08)
+
+def send_quick_key(key):
+    monitor.sendall(("sendkey " + key + " 20\n").encode())
+    read_prompt()
+    time.sleep(0.02)
 
 def log_text():
     try:
@@ -86,7 +117,9 @@ def log_text():
 def run_command(command, tab_after=None):
     before = log_text().count("naroch:")
     for character in command:
-        send_key({" ": "spc", ".": "dot", "-": "minus"}.get(character, character))
+        send_key({
+            " ": "spc", ".": "dot", "-": "minus", "/": "slash"
+        }.get(character, character))
     if tab_after is not None:
         send_key("tab")
     send_key("ret")
@@ -96,7 +129,135 @@ def run_command(command, tab_after=None):
         if log_text().count("naroch:") > before:
             return
         time.sleep(0.1)
-    raise RuntimeError("Timed out waiting for the shell after: " + command)
+    raise RuntimeError("Timed out waiting for the shell after: " + command +
+                       "\n" + log_text()[-5000:])
+
+def run_interactive_graphics_test():
+    before = log_text().count("naroch:")
+    for character in "./gfxcheck.elf":
+        send_key({
+            " ": "spc", ".": "dot", "-": "minus", "/": "slash"
+        }.get(character, character))
+    send_key("ret")
+
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline and "KEY_READY" not in log_text():
+        time.sleep(0.05)
+    if "KEY_READY" not in log_text():
+        raise RuntimeError(
+            "graphics test ELF did not start its keyboard test:\n" +
+            log_text()[-5000:])
+
+    monitor.sendall(b"sendkey a 1000\n")
+    read_prompt()
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline and "KEY_BURST_READY" not in log_text():
+        time.sleep(0.05)
+    if "KEY_BURST_READY" not in log_text():
+        raise RuntimeError("graphics test ELF did not recognize the held key")
+
+    burst_keys = "bcdefghijklmnopqrstuvwxyz1234567890"
+    for key in burst_keys:
+        send_quick_key(key)
+
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        output = log_text()
+        if "Graphics, input, process, and memory tests passed" in output:
+            break
+        if output.count("naroch:") > before:
+            raise RuntimeError(
+                "graphics/process test ELF exited early:\n" + output[-5000:])
+        time.sleep(0.1)
+    else:
+        raise RuntimeError("graphics/process test ELF timed out")
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline and log_text().count("naroch:") <= before:
+        time.sleep(0.05)
+    if log_text().count("naroch:") <= before:
+        raise RuntimeError("graphics/process test ELF did not return to the shell")
+    run_command("help")
+
+def run_window_api_test():
+    before = log_text().count("naroch:")
+    for character in "./wparent.elf":
+        send_key({
+            " ": "spc", ".": "dot", "-": "minus", "/": "slash"
+        }.get(character, character))
+    send_key("ret")
+
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline and \
+            "WINDOW_CLIENT_READY" not in log_text():
+        time.sleep(0.05)
+    if "WINDOW_CLIENT_READY" not in log_text():
+        raise RuntimeError("child window process did not become ready:\n" +
+                           log_text()[-5000:])
+    send_key("esc")
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline and \
+            "WINDOW_PARENT_READY" not in log_text():
+        time.sleep(0.05)
+    if "WINDOW_PARENT_READY" not in log_text():
+        raise RuntimeError("focus was not restored to the parent window:\n" +
+                           log_text()[-5000:])
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline and log_text().count("naroch:") <= before:
+        time.sleep(0.05)
+    if log_text().count("naroch:") <= before:
+        raise RuntimeError("window parent test did not return to the shell")
+
+    before = log_text().count("naroch:")
+    for character in "./desktop.elf":
+        send_key({
+            " ": "spc", ".": "dot", "-": "minus", "/": "slash"
+        }.get(character, character))
+    send_key("ret")
+
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline and "CLASSIC_DESKTOP_READY" not in log_text():
+        time.sleep(0.05)
+    if "CLASSIC_DESKTOP_READY" not in log_text():
+        raise RuntimeError("classic desktop ELF did not create its window:\n" +
+                           log_text()[-5000:])
+
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline and "GUI_TERMINAL_READY" not in log_text():
+        time.sleep(0.05)
+    if "GUI_TERMINAL_READY" not in log_text():
+        raise RuntimeError("desktop did not launch its GUI terminal:\n" +
+                           log_text()[-5000:])
+
+    for character in "gfx-test":
+        send_key({"-": "minus"}.get(character, character))
+    send_key("ret")
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline and \
+            "GUI_GFX_TEST_PASSED" not in log_text():
+        time.sleep(0.05)
+    if "GUI_GFX_TEST_PASSED" not in log_text():
+        raise RuntimeError("GUI graphics test did not complete:\n" +
+                           log_text()[-5000:])
+
+    send_key("esc")
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        output = log_text()
+        if "Classic desktop window closed." in output:
+            break
+        if output.count("naroch:") > before:
+            raise RuntimeError("classic desktop ELF exited early:\n" +
+                               output[-5000:])
+        time.sleep(0.05)
+    else:
+        raise RuntimeError("classic desktop ELF did not respond to Escape:\n" +
+                           log_text()[-5000:])
+
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline and log_text().count("naroch:") <= before:
+        time.sleep(0.05)
+    if log_text().count("naroch:") <= before:
+        raise RuntimeError("classic desktop ELF did not return to the shell")
 
 deadline = time.monotonic() + 40
 while time.monotonic() < deadline and "naroch:" not in log_text():
@@ -125,23 +286,45 @@ run_command("cat regression.txt")
 run_command("rm regression.txt")
 run_command("mkdir regression-dir")
 run_command("rmdir regression-dir")
+run_command("gfx-test")
+run_command("install")
+run_command("install yes")
+run_interactive_graphics_test()
+run_window_api_test()
+run_command("./guishell.elf")
+run_command("format fat16")
+run_command("format fat16 yes")
+run_command("ls")
+run_command("write formatted.txt filesystem-ready")
+run_command("cat formatted.txt")
 run_command("format")
 run_command("format yes")
 run_command("ls")
-run_command("write formatted.txt filesystem-ready")
+run_command("write formatted.txt fat32-ready")
 run_command("cat formatted.txt")
 
 output = log_text()
 required = [
     "Available commands:",
+    "reboot  - Restart the system",
+    "shutdown - Power off (if supported by the machine)",
     "Architecture: i386 Protected Mode",
     "Storage:",
     "regression-data",
     "Removed file: regression.txt",
     "Removed directory: regression-dir",
-    "Type 'format yes' to confirm.",
+    "Graphics test passed: framebuffer color pattern displayed.",
+    "Installer payload unavailable",
+    "Graphics, input, process, and memory tests passed",
+    "Classic desktop window closed.",
+    "GUI_SHELL_COMMAND_PASSED",
+    "GUI_GFX_TEST_PASSED",
+    "Type 'format fat16 yes' to confirm.",
     "FAT16 format completed and mounted.",
     "filesystem-ready",
+    "FAT32: Formatted",
+    "FAT32 format completed and mounted.",
+    "fat32-ready",
 ]
 missing = [text for text in required if text not in output]
 if "Framebuffer:" not in output:
@@ -153,6 +336,11 @@ if missing:
 mode_line = next(line.strip() for line in output.splitlines()
                  if "Framebuffer:" in line)
 print("Detected " + mode_line)
-print("PASS: shell completion, display, device, PCI, and FAT16 smoke tests.")
+print("PASS: shell, FAT16/FAT32, display, device, PCI, and Ring 3 tests.")
 monitor.close()
 PY
+
+kill "$qemu_pid" 2>/dev/null || true
+wait "$qemu_pid" 2>/dev/null || true
+qemu_pid=
+python3 tests/test_live_installer.py

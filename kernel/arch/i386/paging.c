@@ -354,6 +354,88 @@ int paging_map_kernel_mmio(uint32_t virtual_address,
     return 1;
 }
 
+static int paging_map_kernel_ram_page(uint32_t virtual_address,
+                                      uint32_t physical_address) {
+    uint32_t directory_index = virtual_address >> 22;
+    uint32_t table_index = (virtual_address >> 12) & 0x3FF;
+    uint32_t* page_table;
+
+    if (kernel_page_directory[directory_index] & 1) {
+        page_table = (uint32_t*)(
+            kernel_page_directory[directory_index] & 0xFFFFF000);
+    } else {
+        page_table = (uint32_t*)pmm_alloc_block();
+        if (!page_table || (uint32_t)page_table >= IDENTITY_MAP_SIZE) {
+            if (page_table) {
+                pmm_free_block(page_table);
+            }
+            return 0;
+        }
+        memset(page_table, 0, PAGE_SIZE);
+        kernel_page_directory[directory_index] = (uint32_t)page_table | 3;
+    }
+
+    if (page_table[table_index] & 1) {
+        return 0;
+    }
+    /* Ordinary RAM stays cacheable; unlike MMIO, it must not use PCD/PWT. */
+    page_table[table_index] = physical_address | 3;
+    asm volatile("invlpg (%0)" : : "r"(virtual_address) : "memory");
+    return 1;
+}
+
+static void paging_unmap_kernel_ram_page(uint32_t virtual_address) {
+    uint32_t directory_index = virtual_address >> 22;
+    uint32_t table_index = (virtual_address >> 12) & 0x3FF;
+    if (!(kernel_page_directory[directory_index] & 1)) {
+        return;
+    }
+
+    uint32_t* page_table = (uint32_t*)(
+        kernel_page_directory[directory_index] & 0xFFFFF000);
+    uint32_t entry = page_table[table_index];
+    if (entry & 1) {
+        page_table[table_index] = 0;
+        pmm_free_block((void*)(entry & 0xFFFFF000));
+        asm volatile("invlpg (%0)" : : "r"(virtual_address) : "memory");
+    }
+}
+
+void* paging_alloc_kernel_pages(uint32_t virtual_address, uint32_t length) {
+    if (!kernel_page_directory || page_directory != kernel_page_directory ||
+        !length || (virtual_address & (PAGE_SIZE - 1))) {
+        return 0;
+    }
+
+    uint64_t rounded_length =
+        ((uint64_t)length + PAGE_SIZE - 1) & ~(uint64_t)(PAGE_SIZE - 1);
+    uint64_t end = (uint64_t)virtual_address + rounded_length;
+    if (!rounded_length || rounded_length > UINT32_MAX ||
+        end > USER_VIRTUAL_BASE || end <= virtual_address) {
+        return 0;
+    }
+
+    uint32_t mapped = 0;
+    while (mapped < rounded_length) {
+        void* physical_page = pmm_alloc_block();
+        if (!physical_page ||
+            !paging_map_kernel_ram_page(virtual_address + mapped,
+                                        (uint32_t)physical_page)) {
+            if (physical_page) {
+                pmm_free_block(physical_page);
+            }
+            while (mapped) {
+                mapped -= PAGE_SIZE;
+                paging_unmap_kernel_ram_page(virtual_address + mapped);
+            }
+            return 0;
+        }
+        mapped += PAGE_SIZE;
+    }
+
+    return (void*)virtual_address;
+}
+
 // Обработчик вынесен в отдельную функцию. 
 // Замените `registers_t`, если в вашем idt.h структура называется иначе.
 void page_fault_handler(regs_t* r) {

@@ -5,6 +5,15 @@
 #include <stddef.h>
 #include <kernel/ring3.h>
 
+#define TASK_KEY_EVENT_CAPACITY 32
+
+typedef struct {
+    uint16_t key;
+    uint8_t pressed;
+    uint8_t character;
+    uint16_t dropped;
+} task_key_event_t;
+
 typedef enum {
     TASK_RUNNING,
     TASK_READY,
@@ -15,7 +24,8 @@ typedef enum {
 typedef enum {
     TASK_WAIT_NONE,
     TASK_WAIT_PROCESS,
-    TASK_WAIT_STDIN
+    TASK_WAIT_STDIN,
+    TASK_WAIT_TIMER
 } task_wait_kind_t;
 
 typedef struct task {
@@ -24,6 +34,7 @@ typedef struct task {
     int parent_pid;
     int exit_status;
     int wait_pid;
+    uint32_t wake_tick;
     uint32_t wait_status_address;
     uint32_t wait_buffer;
     uint32_t wait_length;
@@ -31,6 +42,11 @@ typedef struct task {
     uint16_t stdin_head;
     uint16_t stdin_count;
     uint16_t stdin_ready;
+    task_key_event_t key_events[TASK_KEY_EVENT_CAPACITY];
+    uint8_t key_event_head;
+    uint8_t key_event_count;
+    uint16_t key_event_dropped;
+    uint8_t key_state[64];
     task_wait_kind_t wait_kind;
     uint32_t kernel_stack_top;
     uint32_t* page_directory;
@@ -57,5 +73,11 @@ void task_stdin_feed(int pid, char character);
 void task_switch(void);
 void task_start(void);
 void task_yield(void);
+void task_sleep_ticks(uint32_t ticks);
+void task_wake_timers(uint32_t ticks);
+void task_keyboard_feed(int pid, const task_key_event_t* event);
+void task_keyboard_clear(int pid);
+int task_keyboard_poll(uint32_t user_event_address);
+int task_keyboard_is_down(uint16_t key);
 
 #endif

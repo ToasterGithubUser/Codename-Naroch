@@ -6,7 +6,7 @@ WORKING_DIR=$PWD
 export PATH="$HOME/opt/cross/bin:$PATH"
 
 usage() {
-    echo "Usage: $0 [-o output.elf] [--install[=fat16.img]] source.c|source.cpp [source2 ...]" >&2
+    echo "Usage: $0 [-o output.elf] [--install[=volume.img]] source.c|source.cpp [source2 ...]" >&2
 }
 
 sources=()
@@ -154,15 +154,39 @@ echo "Built $output"
 
 if [[ -n "$install_image" ]]; then
     if [[ ! -f "$install_image" ]]; then
-        echo "FAT16 image not found: $install_image" >&2
+        echo "FAT volume image not found: $install_image" >&2
         exit 1
     fi
     if ! command -v mcopy >/dev/null 2>&1; then
-        echo "mcopy is required to install into a FAT16 image (install mtools)." >&2
+        echo "mcopy is required to install into a FAT image (install mtools)." >&2
         exit 1
     fi
-    if ! mcopy -o -i "$install_image" "$output" "::${output##*/}"; then
-        echo "Failed to copy $output into FAT16 image: $install_image" >&2
+    image_spec=$(python3 - "$install_image" <<'PY'
+import pathlib
+import struct
+import sys
+
+image = pathlib.Path(sys.argv[1])
+with image.open("rb") as stream:
+    mbr = stream.read(512)
+
+if len(mbr) == 512 and mbr[510:512] == b"\x55\xaa":
+    for index in range(4):
+        entry = mbr[446 + index * 16:462 + index * 16]
+        partition_type = entry[4]
+        start_lba, sector_count = struct.unpack_from("<II", entry, 8)
+        if (partition_type in (0x04, 0x06, 0x0B, 0x0C, 0x0E) and
+                start_lba and sector_count):
+            print(f"{image}@@{start_lba * 512}")
+            break
+    else:
+        print(image)
+else:
+    print(image)
+PY
+)
+    if ! mcopy -o -i "$image_spec" "$output" "::${output##*/}"; then
+        echo "Failed to copy $output into FAT volume image: $install_image" >&2
         exit 1
     fi
     echo "Installed ${output##*/} into $install_image"

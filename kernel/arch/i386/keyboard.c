@@ -2,12 +2,7 @@
 #include <kernel/tty.h>
 #include <kernel/shell.h>
 #include <kernel/syscall.h>
-// Вспомогательная функция чтения из I/O порта
-static inline uint8_t inb(uint16_t port) {
-    uint8_t ret;
-    asm volatile ("inb %1, %0" : "=a"(ret) : "Nd"(port));
-    return ret;
-}
+#include <kernel/io.h>
 
 // Карта скан-кодов для стандартной американской раскладки (US Layout Set 1)
 // Превращает индекс скан-кода в символ ASCII
@@ -69,38 +64,43 @@ void keyboard_handler(void) {
 
     if (!extended && keycode == 0x2A) {
         left_shift = !released;
+        syscall_keyboard_event(keycode, !released, 0);
         return;
     }
     if (!extended && keycode == 0x36) {
         right_shift = !released;
+        syscall_keyboard_event(keycode, !released, 0);
         return;
     }
+    char c = !released && !extended && keycode < sizeof(kbdus)
+        ? kbdus[keycode] : 0;
+    if ((left_shift || right_shift) && c) {
+        c = shifted_character(c);
+    }
+    uint16_t event_key = (uint16_t)keycode | (extended ? 0x100 : 0);
+    int user_event_consumed =
+        syscall_keyboard_event(event_key, !released, c);
     if (released) {
         return;
     }
 
-    if (extended) {
-        if (keycode == 0x48) {
-            shell_history_up();
-        } else if (keycode == 0x50) {
-            shell_history_down();
-        }
-        return;
-    }
-
     // --- ПЕРЕХВАТ ГОРЯЧИХ КЛАВИШ F1 И F2 ---
-    if (keycode == 0x3B) { // Скан-код F1
+    if (!extended && keycode == 0x3B) { // Скан-код F1
         tty_switch(0);      // Переключаемся на Терминал 0
         return;
     }
-    if (keycode == 0x3C) { // Скан-код F2
+    if (!extended && keycode == 0x3C) { // Скан-код F2
         tty_switch(1);      // Переключаемся на Терминал 1
         return;
     }
 
-    char c = kbdus[keycode];
-    if ((left_shift || right_shift) && c) {
-        c = shifted_character(c);
+    if (extended) {
+        if (!user_event_consumed && keycode == 0x48) {
+            shell_history_up();
+        } else if (!user_event_consumed && keycode == 0x50) {
+            shell_history_down();
+        }
+        return;
     }
     if (c != 0) {
         if (!syscall_console_input(c)) {

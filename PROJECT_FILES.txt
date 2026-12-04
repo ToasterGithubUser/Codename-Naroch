@@ -1,0 +1,185 @@
+NAROCH PROJECT FILE GUIDE
+========================
+
+This guide describes the checked-in source, build, install, and test files.
+Generated binaries, object files, temporary files, and disk-image contents are
+not listed because they can be rebuilt or replaced.
+
+ROOT FILES
+----------
+
+ELF_TUTORIAL.txt          Building, running, and using the Naroch user ELF API.
+HARDWARE.txt              Supported display, mouse, speaker, and storage devices.
+INSTALL.txt               BIOS/GRUB booting, disk installation, and filesystem notes.
+LICENSE                   Project license.
+NETWORKING.txt            Network configuration, supported protocols, and UDP usage.
+build.sh                  Builds libc, the kernel, and bundled desktop applications.
+clean.sh                  Removes build outputs, staging files, and generated images.
+compile-elf.sh             Compiles freestanding i386 user programs into ELF files.
+config.sh                 Shared cross-compiler, sysroot, and project configuration.
+default-host.sh            Chooses the default i686-elf compilation target.
+headers.sh                Installs public kernel and libc headers into the sysroot.
+install.sh                Creates bootable disk images or installs to a selected disk.
+iso.sh                    Builds the BIOS/GRUB ISO, payloads, and boot menu.
+qemu.sh                   Builds and boots the OS in QEMU with disk/network devices.
+readme.txt                Minimal repository placeholder.
+target-triplet-to-arch.sh Converts a compiler target triplet to its CPU architecture.
+test.c                    Small C example used for basic compilation checks.
+test.sh                   Runs the QEMU integration, shell, GUI, and installer tests.
+
+KERNEL BUILD AND SOURCE
+-----------------------
+
+kernel/Makefile                         Kernel build, link, install, and clean rules.
+kernel/arch/i386/ata.c                  Primary-master ATA disk driver.
+kernel/arch/i386/boot.S                 Multiboot entry point and initial stack setup.
+kernel/arch/i386/conversions.c          Numeric and path/string conversion helpers.
+kernel/arch/i386/crti.S                 GCC constructor-section prologue.
+kernel/arch/i386/crtn.S                 GCC constructor-section epilogue.
+kernel/arch/i386/e1000.c                PCI e1000 NIC, DMA, ARP, and UDP driver.
+kernel/arch/i386/fat16.c                FAT16/FAT32 disk, directory, and file operations.
+kernel/arch/i386/gdt.c                  Global descriptor table initialization.
+kernel/arch/i386/hal.c                  i386 backend for port I/O, bulk PIO, IRQ, and CPU control.
+kernel/arch/i386/gdt.h                  GDT segment and selector definitions.
+kernel/arch/i386/heap.c                 Kernel heap allocation implementation.
+kernel/arch/i386/idt.c                  Interrupt handlers and user syscall dispatch.
+kernel/arch/i386/interrupt.S            Assembly exception and interrupt entry stubs.
+kernel/arch/i386/keyboard.c             PS/2 keyboard input decoding and event state.
+kernel/arch/i386/linker.ld              Kernel ELF memory layout and entry placement.
+kernel/arch/i386/make.config            i386 kernel object list and compile settings.
+kernel/arch/i386/mutex.c                Kernel mutex synchronization primitives.
+kernel/arch/i386/paging.c               Page tables, address spaces, and user memory checks.
+kernel/arch/i386/pc_speaker.c           PC speaker tone generation.
+kernel/arch/i386/pci.c                  PCI bus enumeration and device lookup.
+kernel/arch/i386/pmm.c                  Physical page allocator and memory bitmap.
+kernel/arch/i386/ps2_mouse.c            PS/2 mouse packet decoding and coordinates.
+kernel/arch/i386/rtc.c                  CMOS real-time clock access.
+kernel/arch/i386/serial.c               UART serial-port output and initialization.
+kernel/arch/i386/shell.c                Canonical shell parser and built-in commands.
+kernel/arch/i386/task.c                 ELF loading, user tasks, scheduling, and wait APIs.
+kernel/arch/i386/timer.c                PIT timer ticks and timekeeping.
+kernel/arch/i386/tty.c                  Kernel terminal state, character output, and scrolling.
+kernel/arch/i386/vga.h                  VGA text-mode constants and color helpers.
+kernel/arch/i386/video.c                Shadow-buffered framebuffer drawing, damage flush, and fonts.
+kernel/arch/i386/window.c               Desktop compositor, windows, focus, and GUI I/O queues.
+
+KERNEL PUBLIC HEADERS
+---------------------
+
+kernel/include/kernel/ata.h             ATA driver interfaces.
+kernel/include/kernel/build_no.h        Generated build-number definition.
+kernel/include/kernel/conversions.h     Conversion helper declarations.
+kernel/include/kernel/e1000.h           e1000 network driver structures and interfaces.
+kernel/include/kernel/fat16.h           FAT filesystem and disk-format interfaces.
+kernel/include/kernel/gdt.h             GDT initialization declarations.
+kernel/include/kernel/hal.h             Architecture-facing HAL interface and operation contracts.
+kernel/include/kernel/heap.h            Kernel heap API.
+kernel/include/kernel/idt.h             IDT initialization declarations.
+kernel/include/kernel/installer.h       Live disk-installer structures and interfaces.
+kernel/include/kernel/io.h              Compatibility wrappers routing legacy port I/O through the HAL.
+kernel/include/kernel/keyboard.h        Keyboard input declarations.
+kernel/include/kernel/multiboot.h       Multiboot boot-information structures.
+kernel/include/kernel/mutex.h           Mutex type and operation declarations.
+kernel/include/kernel/net.h             Network configuration and UDP interfaces.
+kernel/include/kernel/paging.h          Paging, address-space, and user-copy interfaces.
+kernel/include/kernel/pc_speaker.h      PC speaker declarations.
+kernel/include/kernel/pci.h             PCI enumeration declarations.
+kernel/include/kernel/pmm.h             Physical memory manager declarations.
+kernel/include/kernel/ps2_mouse.h       Mouse driver declarations.
+kernel/include/kernel/ring3.h           User-mode test state and interfaces.
+kernel/include/kernel/rtc.h              RTC declarations.
+kernel/include/kernel/serial.h          Serial driver declarations.
+kernel/include/kernel/shell.h           Shell command and execution declarations.
+kernel/include/kernel/syscall.h         Syscall numbers, flags, and shared definitions.
+kernel/include/kernel/task.h            Task/process structures and scheduling interfaces.
+kernel/include/kernel/timer.h            Timer and tick declarations.
+kernel/include/kernel/tty.h              TTY state and terminal output declarations.
+kernel/include/kernel/vfs.h              Virtual filesystem API.
+kernel/include/kernel/video.h            Framebuffer API, buffered frame boundaries, and video declarations.
+kernel/include/kernel/window.h           Kernel window-manager declarations.
+
+KERNEL CORE
+-----------
+
+kernel/kernel/kernel.c                  Kernel initialization, boot flow, and module startup.
+kernel/kernel/net.c                     Kernel network initialization and shell-facing helpers.
+kernel/kernel/vfs.c                     VFS routing to the mounted FAT filesystem backend.
+
+The HAL currently centralizes low-level port access, interrupt-state changes,
+and CPU idle/halt instructions. Device protocols and memory-mapped hardware
+access are still implemented by their existing drivers; this is a foundation
+for future platform separation, not yet support for a second architecture.
+
+The GUI compositor batches its drawing into a kernel shadow framebuffer and
+flushes the accumulated damaged rectangle when the outermost frame completes.
+The shadow buffer uses dedicated physical pages rather than the small kernel
+heap. If those pages cannot be allocated or mapped, rendering falls back to
+the direct-framebuffer path. This avoids intermediate scene redraws but cannot
+prevent scanout tearing without display-vsync support.
+Dragging a window clips redraws to the union of its previous and new bounds;
+only intersecting windows are recomposed, in their normal stacking order.
+
+LIBC BUILD AND PUBLIC HEADERS
+-----------------------------
+
+libc/Makefile                           Builds kernel/user libraries and installs headers.
+libc/arch/i386/make.config              i386-specific libc object list and build settings.
+libc/include/errno.h                    errno values used by user programs.
+libc/include/fcntl.h                    File-opening flags and declarations.
+libc/include/graphics.h                 Framebuffer structures and graphics functions.
+libc/include/input.h                    Keyboard event structures and key definitions.
+libc/include/new                       C++ placement and sized allocation declarations.
+libc/include/stdio.h                    Standard output declarations.
+libc/include/stdlib.h                   Allocation, abort, and process-exit declarations.
+libc/include/string.h                   String and memory function declarations.
+libc/include/sys/cdefs.h                Shared compiler attributes and C definitions.
+libc/include/sys/stat.h                 File status structures and declarations.
+libc/include/sys/time.h                 Timeval structures and gettimeofday declaration.
+libc/include/sys/types.h                Shared size and process identifier types.
+libc/include/time.h                     Clock and sleep structures and declarations.
+libc/include/unistd.h                   File, process, and heap-related POSIX-style APIs.
+libc/include/window.h                   User window, event, and GUI shell APIs.
+
+LIBC IMPLEMENTATION
+-------------------
+
+libc/stdio/printf.c                     Formatted kernel/user output implementation.
+libc/stdio/putchar.c                    Character output implementation.
+libc/stdio/puts.c                       String output implementation.
+libc/stdlib/abort.c                     Abort implementation.
+libc/stdlib/malloc.c                    Kernel and user heap allocation wrappers.
+libc/string/memcmp.c                    Memory comparison.
+libc/string/memcpy.c                    Memory copy.
+libc/string/memmove.c                   Overlap-safe memory copy.
+libc/string/memset.c                    Memory fill.
+libc/string/strcmp.c                    String comparison.
+libc/string/strcpy.c                    String copy.
+libc/string/strlen.c                    String length.
+libc/user/README.txt                    Notes on the user executable runtime.
+libc/user/crt0.S                        User ELF startup and C entry-point setup.
+libc/user/cxxabi.cpp                    Minimal C++ ABI and allocation operators.
+libc/user/hello.c                       Minimal user-program example.
+libc/user/runtime.c                     C/C++ global constructor and destructor runtime.
+libc/user/syscall.c                     User wrappers for kernel system calls.
+libc/user/user.ld                       Linker layout for ELF32 i386 user programs.
+libc/user/window.c                      User window text and system-font helpers.
+
+GRAPHICAL APPLICATIONS
+----------------------
+
+examples/classic_desktop.c              Opens the desktop window and starts its terminal.
+examples/gui_terminal.c                 Graphical command editor using the kernel shell API.
+examples/window_client.c                Example for window creation, drawing, and events.
+
+TEST SOURCES AND FIXTURES
+-------------------------
+
+tests/create_fat32.py                   Creates a disposable FAT32 test disk image.
+tests/elf_child.c                       Child ELF used to test process exit and wait behavior.
+tests/graphics_input_test.c              Exercises framebuffer, input, process, and memory APIs.
+tests/gui_shell_test.c                   Verifies GUI shell execution and captured output.
+tests/gui_shell_child.c                  Emits output and a known exit status for GUI tests.
+tests/install_fat16.py                  Copies short-name files into a FAT16 test image.
+tests/install_fat32.py                  Copies short-name files into a FAT32 test image.
+tests/test_live_installer.py             Boots the live installer and tests disk installation.
+tests/window_parent_test.c               Tests window ownership, child launch, and focus restore.

@@ -18,8 +18,12 @@
 #include <kernel/pc_speaker.h>
 #include <kernel/ps2_mouse.h>
 #include <kernel/video.h>
+#include <kernel/window.h>
 #include <kernel/ata.h>
 #include <kernel/vfs.h>
+#include <kernel/installer.h>
+#include <kernel/io.h>
+#include <kernel/hal.h>
 #include <string.h>
 int strncmp(const char *s1, const char *s2, size_t n) {
     while (n > 0 && *s1 && (*s1 == *s2)) {
@@ -42,10 +46,36 @@ int strcmp(const char *s1, const char *s2) {
 
 static const char* const shell_command_names[] = {
     "beep", "cat", "cd", "clear", "date", "devices", "exec", "format",
-    "help", "crash", "display", "ktest", "lspci", "ls", "malloc", "mkdir", "mouse",
-    "netinfo", "pagefault", "ring3check", "rm", "rmdir", "shellstat",
-    "sleep", "touch", "udp", "udp-recv", "version", "write"
+    "help", "crash", "display", "gfx-test", "install", "ktest", "lspci", "ls", "malloc", "mkdir", "mouse",
+    "netinfo", "pagefault", "ring3check", "reboot", "rm", "rmdir",
+    "shellstat", "shutdown", "sleep", "startup", "touch", "udp",
+    "udp-recv", "version", "write"
 };
+
+static void shell_reboot(void) {
+    printf("Rebooting the system...\n");
+    hal_irq_disable();
+
+    outb(0xCF9, 0x02);
+    outb(0xCF9, 0x06);
+    for (uint32_t wait = 0; wait < 1000000; wait++) {
+        if (!(inb(0x64) & 0x02)) {
+            outb(0x64, 0xFE);
+            break;
+        }
+        asm volatile("pause");
+    }
+    hal_cpu_halt();
+}
+
+static void shell_shutdown(void) {
+    printf("Powering off the system...\n");
+    hal_irq_disable();
+
+    outw(0x0604, 0x2000);
+    outw(0xB004, 0x2000);
+    hal_cpu_halt();
+}
 
 static void shell_complete_command(virtual_tty_t* tty) {
     size_t prefix_length = tty->shell_idx;
@@ -461,8 +491,7 @@ void shell_history_down(void) {
 }
 
 void shell_prompt(void) {
-    uint32_t flags;
-    asm volatile("pushfl; popl %0; cli" : "=r"(flags) : : "memory");
+    uint32_t flags = hal_irq_save();
     virtual_tty_t* tty = tty_get_current();
     terminal_setcolor(vga_entry_color(VGA_COLOR_GREEN, VGA_COLOR_BLACK));
     printf("naroch:%s> ", vfs_getcwd());
@@ -471,9 +500,7 @@ void shell_prompt(void) {
         tty->prompt_initialized = 1;
         tty->prompt_pending = 0;
     }
-    if (flags & 0x200) {
-        asm volatile("sti" : : : "memory");
-    }
+    hal_irq_restore(flags);
 }
 
 void shell_input_char(char c) {
@@ -557,23 +584,28 @@ void shell_execute(void) {
         printf("  malloc  - Test PMM allocation\n");
         printf("  ktest   - Test Kernel Heap allocation\n");
         printf("  pagefault - Trigger page fault exception\n");
-        printf("  ls      - List the current FAT16 directory\n");
-        printf("  cd <dir> - Change the current FAT16 directory\n");
-        printf("  mkdir <dir> - Create a FAT16 directory\n");
+        printf("  ls      - List the current FAT directory\n");
+        printf("  cd <dir> - Change the current FAT directory\n");
+        printf("  mkdir <dir> - Create a FAT directory\n");
         printf("  rm <file> - Remove a file (not an open file)\n");
         printf("  rmdir <dir> - Remove an empty directory\n");
-        printf("  cat <file> - Display a FAT16 file (quote names with spaces)\n");
+        printf("  cat <file> - Display a FAT file (quote names with spaces)\n");
         printf("  touch <file> - Create an empty file (long names supported)\n");
         printf("  write <file> <data> - Create or replace a file (quote spaces)\n");
-        printf("  format              - Create a FAT16 filesystem on the primary disk\n");
-        printf("  format yes          - Confirm formatting (destroys filesystem metadata)\n");
+        printf("  format              - Prepare a FAT32 filesystem on the primary disk\n");
+        printf("  format yes          - Confirm FAT32 format (replaces disk metadata)\n");
+        printf("  format fat16 yes    - Format a legacy FAT16 filesystem\n");
+        printf("  install             - Install from the GRUB Installer boot entry\n");
+        printf("  install yes         - Confirm full primary-disk installation\n");
         printf("  exec <file> [args] - Run a static ELF32 i386 executable\n");
         printf("  ./app.elf [args] - Run an ELF directly with arguments\n");
         printf("  ELF programs also support malloc/free and basic file I/O\n");
+        printf("  Windowed ELF apps use the kernel window manager and <window.h>\n");
         printf("  ring3check - Test user-mode access to kernel memory\n");
         printf("  ring3check reports the boot-time user-mode protection test\n");
         printf("  date    - Read the CMOS real-time clock\n");
         printf("  display - Show the active framebuffer mode\n");
+        printf("  gfx-test - Display a framebuffer color pattern briefly\n");
         printf("  devices - Show detected devices\n");
         printf("  lspci   - List enumerated PCI devices\n");
         printf("  netinfo - Show network device and static IPv4 settings\n");
@@ -581,17 +613,68 @@ void shell_execute(void) {
         printf("  udp-recv - Show queued UDP datagrams\n");
         printf("  mouse   - Show PS/2 mouse position and buttons\n");
         printf("  beep <Hz> <ms> - Play a PC speaker tone\n");
+        printf("  startup desktop|shell - Select the next boot mode\n");
+        printf("  reboot  - Restart the system\n");
+        printf("  shutdown - Power off (if supported by the machine)\n");
+    }
+    else if (strcmp(cmd, "reboot") == 0) {
+        shell_reboot();
+    }
+    else if (strcmp(cmd, "shutdown") == 0) {
+        shell_shutdown();
+    }
+    else if (strcmp(cmd, "startup desktop") == 0 ||
+             strcmp(cmd, "startup shell") == 0) {
+        const char* mode = cmd + 8;
+        if (vfs_write_file("/boot/startup.cfg", mode, strlen(mode))) {
+            printf("Next boot will start the %s.\n", mode);
+        } else {
+            printf("Could not save /boot/startup.cfg.\n");
+        }
+    }
+
+    else if (strcmp(cmd, "startup") == 0) {
+        printf("Usage: startup desktop|shell\n");
     }
     else if (strcmp(cmd, "format") == 0) {
-        printf("Formatting destroys the current filesystem and may replace the partition table.\n");
+        printf("FAT32 formatting destroys the selected filesystem and may replace the partition table.\n");
         printf("This is a quick format; it does not securely erase old file contents.\n");
-        printf("Type 'format yes' to confirm.\n");
+        printf("Type 'format yes' to confirm FAT32 formatting.\n");
     }
     else if (strcmp(cmd, "format yes") == 0) {
+        if (vfs_format_fat32()) {
+            printf("FAT32 format completed and mounted.\n");
+        } else {
+            printf("FAT32 format failed; a valid FAT32 volume needs at least 32 MiB.\n");
+        }
+    }
+    else if (strcmp(cmd, "format fat16") == 0) {
+        printf("FAT16 formatting replaces filesystem metadata.\n");
+        printf("Type 'format fat16 yes' to confirm.\n");
+    }
+    else if (strcmp(cmd, "format fat16 yes") == 0) {
         if (vfs_format_fat16()) {
             printf("FAT16 format completed and mounted.\n");
         } else {
             printf("FAT16 format failed; close open files and check disk status.\n");
+        }
+    }
+    else if (strcmp(cmd, "install") == 0) {
+        if (!kernel_installer_available()) {
+            printf("Installer payload unavailable; reboot and choose "
+                   "\"Naroch Installer\" in GRUB.\n");
+        } else {
+            printf("WARNING: this erases the entire primary-master disk and "
+                   "installs a single FAT32 partition.\n");
+            printf("Type 'install yes' to confirm.\n");
+        }
+    }
+    else if (strcmp(cmd, "install yes") == 0) {
+        if (!kernel_installer_available()) {
+            printf("Installer payload unavailable; boot the GRUB Installer "
+                   "entry first.\n");
+        } else if (!kernel_installer_install()) {
+            printf("Installation failed; inspect the installer error above.\n");
         }
     }
     else if (strcmp(cmd, "shellstat") == 0) {
@@ -623,6 +706,15 @@ void shell_execute(void) {
         }
         printf("Select a boot mode in GRUB; run videoinfo there to list "
                "monitor-supported modes.\n");
+    }
+    else if (strcmp(cmd, "gfx-test") == 0) {
+        if (!video_test_pattern()) {
+            printf("Graphics test failed: no active framebuffer.\n");
+        } else {
+            sleep(1500);
+            terminal_refresh();
+            printf("Graphics test passed: framebuffer color pattern displayed.\n");
+        }
     }
     else if (strcmp(cmd, "date") == 0) {
         rtc_time_t time;
@@ -941,4 +1033,66 @@ void shell_execute(void) {
         printf("Unknown command: %s\n", cmd); 
         terminal_setcolor(vga_entry_color(VGA_COLOR_LIGHT_GREY, VGA_COLOR_BLACK));
     }
+}
+
+int shell_execute_gui(int owner_pid, const char* command) {
+    virtual_tty_t* tty = tty_get_current();
+    if (!tty || !command || owner_pid <= 0 ||
+        window_manager_terminal_output(owner_pid, 0, 0) < 0) {
+        return 0;
+    }
+    /* ELF waits must run outside a syscall frame; the GUI uses spawn/waitpid. */
+    if ((command[0] == '.' && command[1] == '/') ||
+        strncmp(command, "exec ", 5) == 0) {
+        return -22;
+    }
+    /* The full-screen test must not replace the live desktop inside a syscall. */
+    if (strcmp(command, "gfx-test") == 0) {
+        return -22;
+    }
+
+    size_t command_length = strlen(command);
+    if (!command_length) {
+        return 1;
+    }
+
+    /* Reuse the canonical shell parser without losing the text TTY's input. */
+    size_t saved_length = tty->shell_idx;
+    char* saved_input = (char*)kmalloc(saved_length + 1);
+    if (!saved_input) {
+        return -12;
+    }
+    memcpy(saved_input, tty->shell_buf, saved_length);
+    saved_input[saved_length] = '\0';
+
+    if (!shell_reserve(tty, command_length + 1)) {
+        kfree(saved_input);
+        return -12;
+    }
+
+    uint8_t was_pending = tty->command_pending;
+    uint8_t was_active = tty->command_active;
+    tty->command_pending = 0;
+    tty->command_active = 1;
+    memcpy(tty->shell_buf, command, command_length + 1);
+    tty->shell_idx = command_length;
+
+    if (!terminal_capture_begin(owner_pid)) {
+        memcpy(tty->shell_buf, saved_input, saved_length + 1);
+        tty->shell_idx = saved_length;
+        tty->command_active = was_active;
+        tty->command_pending = was_pending;
+        kfree(saved_input);
+        return 0;
+    }
+
+    shell_execute();
+    int captured = terminal_capture_end();
+
+    memcpy(tty->shell_buf, saved_input, saved_length + 1);
+    tty->shell_idx = saved_length;
+    tty->command_active = was_active;
+    tty->command_pending = was_pending;
+    kfree(saved_input);
+    return captured ? 1 : -1;
 }

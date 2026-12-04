@@ -39,12 +39,15 @@ To see all modes advertised by the monitor/firmware, press `c` at the GRUB
 menu and run `videoinfo`; it also reports the EDID preferred mode. Select a
 resolution in the menu to use it until the next reboot.
 
-FAT16 formatting
+FAT16 and FAT32 formatting
 ----------------
 
-Run `format` to see the warning, then type `format yes` to confirm. This
-formats the currently mounted FAT16 volume, or creates a FAT16 primary
-partition on the primary disk if no FAT16 volume is mounted. Creating a new
-partition replaces the existing partition table. Formatting clears filesystem
-metadata but does not securely erase old file contents; back up anything
-important first.
+The kernel mounts FAT16 and FAT32 primary MBR partitions. Run `format` then
+`format yes` to create FAT32, or `format fat16` then `format fat16 yes` for
+legacy FAT16 volumes. Formatting a currently mounted volume clears its
+filesystem metadata; formatting an unmounted disk creates a partition and
+replaces the partition table. Formatting does not securely erase old file
+contents.
+
+See [INSTALL.txt](./INSTALL.txt) for the BIOS/MBR hard-disk installation
+workflows and destructive-operation warnings.

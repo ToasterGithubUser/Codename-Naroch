@@ -1,5 +1,6 @@
 #include <kernel/timer.h>
 #include <kernel/io.h>
+#include <kernel/hal.h>
 
 // Переменная должна быть глобальной (без static!)
 volatile uint32_t timer_ticks = 0;
@@ -22,6 +23,10 @@ uint32_t timer_get_ticks(void) {
     return timer_ticks;
 }
 
+uint32_t timer_get_frequency(void) {
+    return sys_frequency;
+}
+
 void sleep(uint32_t ms) {
     uint32_t ticks_to_wait = (ms * sys_frequency) / 1000;
     if (ticks_to_wait == 0) ticks_to_wait = 1;
@@ -33,7 +38,7 @@ void sleep(uint32_t ms) {
     while (timer_ticks < eticks) {
         // 1. Принудительно разрешаем прерывания на каждой итерации, 
         // на случай, если какая-то подсистема случайно выполнила cli
-        asm volatile("sti"); 
+        hal_irq_enable();
         
         // 2. Барьер памяти запрещает GCC кэшировать timer_ticks в регистрах
         asm volatile("" : : : "memory"); 
