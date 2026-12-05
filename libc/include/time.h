@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 
+/* Monotonic and wall-clock timespec declarations. */
 typedef int32_t time_t;
 
 struct timespec {

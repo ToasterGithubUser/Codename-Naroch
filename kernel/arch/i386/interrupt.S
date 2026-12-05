@@ -1,4 +1,5 @@
 .section .text
+# Shared i386 interrupt, syscall, task-context, and ring-3 probe assembly.
 .equ SYSCALL_WRITE, 1
 .equ SYSCALL_EXIT, 2
 .equ SYSCALL_STDOUT, 1
@@ -13,7 +14,7 @@ _idt_load:
     lidt [idt_ptr]
     ret
 
-# --- МАКРОСЫ ---
+# Exception stubs normalize exceptions to a single regs_t-style C handler.
 
 .macro ISR_NOERRCODE num
 .global isr\num
@@ -71,6 +72,7 @@ ISR_NOERRCODE 129 # Scheduler yield
 .extern _irq_handler
 
 irq_common_stub:
+# Save ring/context registers before switching segment selectors and entering C.
     pusha           # Заталкивает в стек: EAX, ECX, EDX, EBX, ESP, EBP, ESI, EDI
 
     mov %ds, %ax    # Сохраняем оригинальный селектор данных
@@ -89,6 +91,7 @@ irq_common_stub:
     .extern current_task
     .extern task_switch
 
+# Scheduler/syscall IRQs restore a possibly switched task instead of the old stack.
     cmpl $32, 36(%esp)
     je 2f
     cmpl $128, 36(%esp)
@@ -135,6 +138,7 @@ task_start_asm:
     jmp irq_restore_context
 
 .section .usertext,"ax"
+# Embedded ring-3 probe verifies memory fault isolation and syscall pointer validation.
 .global user_mode_demo_start
 .global user_mode_demo_end
 .global user_probe_fault

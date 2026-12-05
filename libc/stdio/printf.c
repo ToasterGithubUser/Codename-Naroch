@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include <string.h>
 
+/* Minimal formatted-output implementation for terminal and user output. */
 static bool print(const char* data, size_t length) {
 	const unsigned char* bytes = (const unsigned char*) data;
 	for (size_t i = 0; i < length; i++)
@@ -13,6 +14,7 @@ static bool print(const char* data, size_t length) {
 	return true;
 }
 
+/* Format an unsigned integer, optionally with a sign or pointer prefix. */
 static bool print_integer(unsigned int value, unsigned int base, int uppercase,
                           int negative, int pointer, int* written) {
 	char digits[sizeof(value) * 8];
@@ -43,6 +45,7 @@ static bool print_integer(unsigned int value, unsigned int base, int uppercase,
 	return true;
 }
 
+/* Implement %%, c, s, d/i, u, x/X, p, plus literal text passthrough. */
 int printf(const char* restrict format, ...) {
 	va_list parameters;
 	va_start(parameters, format);

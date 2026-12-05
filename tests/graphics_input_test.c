@@ -9,6 +9,7 @@
 #include <unistd.h>
 
 static int test_child_processes(void) {
+    /* Spawn repeatedly to cover scheduling, waitpid, and process cleanup. */
     char* arguments[] = {"child.elf", 0};
     for (int i = 0; i < 12; i++) {
         int status = -1;
@@ -29,6 +30,7 @@ static int test_child_processes(void) {
 }
 
 int main(void) {
+    /* Sequence API failures first, then wait for a harness-supplied A key and burst. */
     struct framebuffer_info info;
     if (framebuffer_get_info(&info) != 0 ||
         (info.bpp != 24 && info.bpp != 32) ||

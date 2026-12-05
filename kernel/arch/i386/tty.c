@@ -12,6 +12,8 @@
 #include <kernel/task.h>
 #include <kernel/io.h>
 
+/* Virtual terminal subsystem: two persistent cell buffers plus VGA/framebuffer rendering. */
+
 // Мьютекс для защиты физического экрана VGA и каретки TTY
 mutex_t tty_mutex; 
 static uint16_t* const VGA_MEMORY = (uint16_t*) 0xB8000;
@@ -22,6 +24,7 @@ static size_t terminal_height = TTY_DEFAULT_HEIGHT;
 static int terminal_capture_owner;
 static int terminal_capture_error;
 
+/* Allocates both terminal buffers and initializes dimensions, colors, and input history. */
 void tty_create_vterms(void) {
     terminal_width = video_is_framebuffer()
         ? video_width() / 8 : TTY_DEFAULT_WIDTH;
@@ -66,6 +69,7 @@ void tty_create_vterms(void) {
     active_vterm = 0;
 }
 
+/* Saves/restores the active virtual terminal and redraws it for the chosen backend. */
 void tty_switch(int vterm_id) {
     if (vterm_id < 0 || vterm_id >= 2) return;
     
@@ -96,10 +100,12 @@ void tty_switch(int vterm_id) {
     terminal_update_cursor();
 }
 
+/* Returns the active virtual terminal state. */
 virtual_tty_t* tty_get_current(void) {
     return vterms[active_vterm];
 }
 
+/* Redraws the active terminal and hardware cursor from its in-memory buffer. */
 void terminal_refresh(void) {
     virtual_tty_t* tty = vterms[active_vterm];
     if (!tty) {
@@ -120,6 +126,7 @@ void terminal_refresh(void) {
 }
 
 // Внутренняя функция скроллинга конкретного терминала
+/* Scrolls one virtual terminal by shifting rows and clearing the bottom line. */
 static void terminal_scroll(virtual_tty_t* tty) {
     // 1. Вычисляем размер одной строки в байтах: 80 символов * 2 байта на символ (символ + атрибут цвета)
     // 2. Сдвигаем строки с 1 по 24 на место строк с 0 по 23 в локальном буфере окна
@@ -156,6 +163,7 @@ static void terminal_scroll(virtual_tty_t* tty) {
         }
     }
 }
+/* Initializes the terminal mutex, virtual buffers, and physical display. */
 void terminal_initialize(void) {
     mutex_init(&tty_mutex); // Инициализация!
 	tty_create_vterms();
@@ -196,6 +204,7 @@ size_t terminal_rows(void) {
     return terminal_height;
 }
 
+/* Clears the active buffer and synchronized physical output under the terminal mutex. */
 void terminal_clear(void) {
     mutex_lock(&tty_mutex);
     virtual_tty_t* tty = vterms[active_vterm];
@@ -215,6 +224,7 @@ void terminal_clear(void) {
     mutex_unlock(&tty_mutex);
 }
 
+/* Writes one character, handling capture redirection, scrolling, and CR/LF behavior. */
 void terminal_putchar(char c) {
     /* Redirect shell output only for the GUI terminal's process tree. */
     if (terminal_capture_owner && current_task &&

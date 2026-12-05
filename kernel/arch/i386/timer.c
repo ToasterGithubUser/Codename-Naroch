@@ -2,10 +2,13 @@
 #include <kernel/io.h>
 #include <kernel/hal.h>
 
+/* PIT channel 0 tick source and busy-wait sleep implementation. */
+
 // Переменная должна быть глобальной (без static!)
 volatile uint32_t timer_ticks = 0;
 static uint32_t sys_frequency = 100;
 
+/* Programs PIT channel 0 in square-wave mode at the requested frequency. */
 void timer_install(uint32_t frequency) {
     sys_frequency = frequency;
     uint32_t divisor = 1193182 / frequency;
@@ -27,6 +30,7 @@ uint32_t timer_get_frequency(void) {
     return sys_frequency;
 }
 
+/* Spins until the requested millisecond count elapses, re-enabling IRQs each pass. */
 void sleep(uint32_t ms) {
     uint32_t ticks_to_wait = (ms * sys_frequency) / 1000;
     if (ticks_to_wait == 0) ticks_to_wait = 1;

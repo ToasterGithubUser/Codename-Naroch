@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <stddef.h>
 
+/* Physical 4 KiB-page allocator based on a kernel-owned bitmap. */
 #define PMM_BLOCK_SIZE 4096 // Размер страницы в x86 (4 КБ)
 
 // Инициализация PMM: задает адрес битовой карты и размер доступной RAM

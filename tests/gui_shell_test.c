@@ -5,6 +5,7 @@
 #include <window.h>
 
 static int contains(const char* text, const char* needle) {
+    /* Small substring check avoids depending on a libc regular-expression API. */
     size_t needle_length = strlen(needle);
     for (; *text; text++) {
         size_t matched = 0;
@@ -20,6 +21,7 @@ static int contains(const char* text, const char* needle) {
 }
 
 int main(void) {
+    /* Verify window registration, shared shell output, and child-process redirection. */
     uint32_t window_id;
     if (window_create("Naroch Terminal", 24, 40, 320, 180,
                       &window_id) < 0) {

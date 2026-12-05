@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* Framebuffer discovery and the kernel's pixel, text-cell, and clip drawing API. */
 typedef struct {
     uint32_t width;
     uint32_t height;

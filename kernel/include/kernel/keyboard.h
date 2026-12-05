@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 
+/* PS/2 keyboard IRQ entry point. */
 // Функция, которую будет вызывать IDT при прерывании IRQ 1
 void keyboard_handler(void);
 

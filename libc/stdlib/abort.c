@@ -1,6 +1,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+/* Report abnormal termination and remain halted if the environment won't exit. */
 __attribute__((__noreturn__))
 void abort(void) {
 #if defined(__is_libk)

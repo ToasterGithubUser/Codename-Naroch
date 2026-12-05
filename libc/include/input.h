@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 
+/* Keyboard scan codes, including the high-bit marker for extended keys. */
 #define KEY_EXTENDED 0x0100
 
 enum key_code {

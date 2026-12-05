@@ -1,5 +1,6 @@
 #include <string.h>
 
+/* Copy a byte sequence; copying overlapping ranges is undefined. */
 void* memcpy(void* restrict dstptr, const void* restrict srcptr, size_t size) {
 	unsigned char* dst = (unsigned char*) dstptr;
 	const unsigned char* src = (const unsigned char*) srcptr;

@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 
+/* Programmable interval-timer setup, tick accounting, and sleep API. */
 // Инициализация таймера PIT с заданной частотой (в Гц)
 void timer_install(uint32_t frequency);
 

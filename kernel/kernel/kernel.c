@@ -25,6 +25,11 @@
 #include <kernel/video.h>
 #include <kernel/hal.h>
 #include <string.h>
+
+/*
+ * Kernel entry and boot orchestration: reserve bootloader-provided memory,
+ * initialize core subsystems and devices, then start the user and idle tasks.
+ */
 // Объявляем возможные альтернативные имена, которые генерируют разные версии linker.ld
 extern char _kernel_start    __attribute__((weak));
 extern char _kernel_end      __attribute__((weak));
@@ -38,6 +43,7 @@ extern char user_mode_demo_end[];
 volatile ring3_test_state_t* ring3_test_state;
 
 typedef struct __attribute__((packed)) {
+    /* Multiboot modules are passed as physical 32-bit address ranges. */
     uint32_t start;
     uint32_t end;
     uint32_t string;
@@ -60,6 +66,7 @@ static uint32_t installer_module_starts[8];
 static uint32_t installer_module_ends[8];
 static uint32_t installer_module_count;
 
+/* Compare an untrusted Multiboot string without reading past the identity map. */
 static int multiboot_string_is(uint32_t address, const char* expected) {
     if (!address || address >= 0x02000000U) {
         return 0;
@@ -80,6 +87,7 @@ static int multiboot_string_is(uint32_t address, const char* expected) {
 }
 
 static void capture_installer_modules(multiboot_info_t* info) {
+    /* Cache installer assets before the memory manager can reuse their pages. */
     installer_boot = info && (info->flags & (1U << 2)) &&
         multiboot_string_is(info->cmdline, "installer");
     if (!info || !(info->flags & (1U << 3)) ||
@@ -123,12 +131,14 @@ static void capture_installer_modules(multiboot_info_t* info) {
 }
 
 int kernel_installer_available(void) {
+    /* Installation needs the kernel, GRUB boot code, and every bundled app. */
     return installer_kernel.data && installer_grub_boot.data &&
         installer_grub_core.data && installer_desktop.data &&
         installer_terminal.data && installer_client.data;
 }
 
 int kernel_installer_install(void) {
+    /* Delegate disk formatting and file placement to the FAT installer. */
     if (!kernel_installer_available()) {
         return 0;
     }
@@ -142,6 +152,7 @@ int kernel_installer_install(void) {
 }
 
 int kernel_builtin_app(const char* path, const void** data, uint32_t* size) {
+    /* Resolve bundled applications when no installed disk file is available. */
     if (!path || !data || !size) {
         return 0;
     }
@@ -166,6 +177,7 @@ int kernel_builtin_app(const char* path, const void** data, uint32_t* size) {
 }
 
 int kernel_desktop_autostart(void) {
+    /* An explicit startup.cfg setting overrides the installer default. */
     if (installer_boot) {
         return 0;
     }
@@ -186,6 +198,7 @@ int kernel_desktop_autostart(void) {
 }
 
 static void idle_task(void) {
+    /* Poll cooperative device queues and console input while other tasks run. */
     shell_prompt();
     for (;;) {
         shell_process_pending();
@@ -235,6 +248,7 @@ void kernel_main(uint32_t magic, multiboot_info_t* mboot_ptr) {
         total_memory = 64 * 1024 * 1024; 
     }
     
+    /* Place the physical-memory bitmap immediately after the loaded kernel. */
     uint32_t pmm_bitmap_start = (get_kernel_end() + 4095) & ~4095; 
     pmm_init(total_memory, pmm_bitmap_start);
 
@@ -275,9 +289,11 @@ void kernel_main(uint32_t magic, multiboot_info_t* mboot_ptr) {
     pmm_init_region(get_kernel_start(), kernel_size + bitmap_size);
 
     // 1. ВКЛЮЧАЕМ АППАРАТНЫЙ ПЕЙДЖИНГ СНАЧАЛА
+    /* Enable paging before allocating the kernel heap and task structures. */
     paging_install();
 
     // 2. ИНИЦИАЛИЗИРУЕМ КУЧУ ЯДРА ВНУТРИ ЗАМАПЛЕННОЙ ЗОНЫ
+    /* This initial heap range is identity-mapped by the boot page tables. */
     kheap_install(0xC00000, 0x1000000); 
     tasking_install();
     //task_create(dummy_task_A);
@@ -290,10 +306,12 @@ void kernel_main(uint32_t magic, multiboot_info_t* mboot_ptr) {
             "Framebuffer shadow buffer unavailable; using direct rendering.\n");
     }
     serial_init();
+    /* Discover PCI devices before network and storage drivers probe hardware. */
     pci_init();
     net_init();
     ps2_mouse_init();
     window_manager_init();
+    /* Mount the disk before VFS selects its filesystem backend. */
     fat16_init();
     vfs_init();
     // Вывод логов

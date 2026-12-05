@@ -1,4 +1,8 @@
 #include <kernel/conversions.h>
+
+/* Minimal integer-to-text helpers used by kernel diagnostics and UI code. */
+
+/* Converts a signed decimal integer into a null-terminated caller buffer. */
 void inttostr(int num, char* str) {
     int i = 0;
     if (num == 0) {
@@ -22,6 +26,8 @@ void inttostr(int num, char* str) {
         end--;
     }
 }
+
+/* Converts an unsigned 32-bit value to uppercase hexadecimal without a prefix. */
 void inttohex(uint32_t num, char* str) {
     char hex_chars[] = "0123456789ABCDEF";
     int i = 0;

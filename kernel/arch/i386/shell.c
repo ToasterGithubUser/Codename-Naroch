@@ -25,6 +25,8 @@
 #include <kernel/io.h>
 #include <kernel/hal.h>
 #include <string.h>
+
+/* Built-in command parser and dispatcher shared by the text and GUI shells. */
 int strncmp(const char *s1, const char *s2, size_t n) {
     while (n > 0 && *s1 && (*s1 == *s2)) {
         s1++;
@@ -53,6 +55,7 @@ static const char* const shell_command_names[] = {
 };
 
 static void shell_reboot(void) {
+    /* Try chipset reset, then the legacy keyboard-controller reset method. */
     printf("Rebooting the system...\n");
     hal_irq_disable();
 
@@ -69,6 +72,7 @@ static void shell_reboot(void) {
 }
 
 static void shell_shutdown(void) {
+    /* Request power-off through common emulator/ACPI-compatible ports. */
     printf("Powering off the system...\n");
     hal_irq_disable();
 
@@ -78,6 +82,7 @@ static void shell_shutdown(void) {
 }
 
 static void shell_complete_command(virtual_tty_t* tty) {
+    /* Complete only the command name; arguments are left to the user. */
     size_t prefix_length = tty->shell_idx;
     for (size_t i = 0; i < prefix_length; i++) {
         if (tty->shell_buf[i] == ' ' || tty->shell_buf[i] == '\t') {
@@ -142,6 +147,7 @@ static void shell_print_ipv4(uint32_t address) {
 }
 
 static int shell_parse_port(const char* text, uint16_t* port) {
+    /* Parse a decimal UDP port and reject zero, trailing text, and overflow. */
     if (!text || !*text || !port) {
         return 0;
     }
@@ -161,6 +167,7 @@ static int shell_parse_port(const char* text, uint16_t* port) {
 }
 
 static int shell_parse_u32(const char* text, uint32_t* value) {
+    /* Parse a complete unsigned decimal integer without wrapping. */
     if (!text || !*text || !value) {
         return 0;
     }
@@ -180,6 +187,7 @@ static int shell_parse_u32(const char* text, uint32_t* value) {
 }
 
 static void shell_print_pci_details(const pci_device_t* device) {
+    /* Decode a PCI function for the lspci diagnostic command. */
     uint8_t header_type = device->header_type & 0x7F;
     uint32_t bar_count = header_type == 0 ? 6 : header_type == 1 ? 2 : 1;
     for (uint32_t i = 0; i < bar_count; i++) {
@@ -254,6 +262,7 @@ static void shell_print_pci_details(const pci_device_t* device) {
 }
 
 static char* parse_filename_argument(char* argument) {
+    /* Remove optional quotes in-place so filenames may contain spaces. */
     if (*argument != '"') {
         return argument;
     }
@@ -272,6 +281,7 @@ static char* parse_filename_argument(char* argument) {
 
 static int shell_parse_arguments(char* command, char* argv[],
                                  int capacity) {
+    /* Split a mutable command line while preserving quoted and escaped text. */
     char* read = command;
     char* write = command;
     int argc = 0;
@@ -315,6 +325,7 @@ static int shell_parse_arguments(char* command, char* argv[],
 }
 
 static void shell_launch_elf(char* command) {
+    /* Resolve and validate an ELF image before creating a user process. */
     char* argv[16];
     int argc = shell_parse_arguments(command, argv, 16);
     if (argc <= 0) {
@@ -373,6 +384,7 @@ static void shell_launch_elf(char* command) {
 }
 
 static int shell_reserve(virtual_tty_t* tty, size_t required) {
+    /* Grow a terminal's editable command buffer while preserving its contents. */
     if (required <= tty->shell_capacity) {
         return 1;
     }
@@ -395,6 +407,7 @@ static int shell_reserve(virtual_tty_t* tty, size_t required) {
 
 static void shell_replace_input(virtual_tty_t* tty, const char* text,
                                 size_t length) {
+    /* Replace the current line and redraw it after history navigation. */
     while (tty->shell_idx) {
         terminal_putchar('\b');
         tty->shell_idx--;
@@ -412,6 +425,7 @@ static void shell_replace_input(virtual_tty_t* tty, const char* text,
 }
 
 static void shell_clear_history_navigation(virtual_tty_t* tty) {
+    /* Discard the saved draft once the user resumes editing the line. */
     tty->history_position = 0;
     if (tty->history_draft) {
         kfree(tty->history_draft);
@@ -421,6 +435,7 @@ static void shell_clear_history_navigation(virtual_tty_t* tty) {
 }
 
 static void shell_remember_command(virtual_tty_t* tty) {
+    /* Add nonempty commands to this terminal's bounded history ring. */
     if (!tty->shell_idx) {
         return;
     }
@@ -444,6 +459,7 @@ static void shell_remember_command(virtual_tty_t* tty) {
 }
 
 void shell_history_up(void) {
+    /* Move toward older commands, saving the current line on first navigation. */
     virtual_tty_t* tty = tty_get_current();
     if (!tty || !tty->history_count ||
         tty->history_position >= tty->history_count) {
@@ -469,6 +485,7 @@ void shell_history_up(void) {
 }
 
 void shell_history_down(void) {
+    /* Move toward newer commands or restore the line that was being edited. */
     virtual_tty_t* tty = tty_get_current();
     if (!tty || !tty->history_position) {
         return;
@@ -491,6 +508,7 @@ void shell_history_down(void) {
 }
 
 void shell_prompt(void) {
+    /* Print the prompt and pending input for the selected virtual TTY. */
     uint32_t flags = hal_irq_save();
     virtual_tty_t* tty = tty_get_current();
     terminal_setcolor(vga_entry_color(VGA_COLOR_GREEN, VGA_COLOR_BLACK));
@@ -504,6 +522,7 @@ void shell_prompt(void) {
 }
 
 void shell_input_char(char c) {
+    /* Edit the active command line; queue execution only on newline. */
     virtual_tty_t* tty = tty_get_current();
     if (!tty || tty->command_active) {
         return;
@@ -544,6 +563,7 @@ void shell_input_char(char c) {
 }
 
 void shell_process_pending(void) {
+    /* Run queued commands outside the keyboard/input event handler. */
     virtual_tty_t* tty = tty_get_current();
     if (!tty) {
         return;
@@ -566,6 +586,7 @@ void shell_process_pending(void) {
 }
 
 void shell_execute(void) {
+    /* Parse the current line and dispatch it to the matching built-in command. */
     virtual_tty_t* tty = tty_get_current();
     char* cmd = tty->shell_buf;
 
@@ -689,10 +710,10 @@ void shell_execute(void) {
     else if (strcmp(cmd, "version") == 0) {
         char buf[16];
         inttostr(KERNEL_BUILD_NUMBER, buf);
-        printf("Codename Naroch OS [v0.1-milestone2-build-");
+        printf("Codename Naroch OS [v0.3-milestone4-build-");
         printf(buf);
         printf("]\n");
-        printf("Architecture: i386 Protected Mode (Ring 0)\n");
+        printf("Architecture: i386 User Mode (Ring 3)\n");
         printf("Compiled on: "); printf(__DATE__); printf(" "); printf(__TIME__); printf("\n");
     }
     else if (strcmp(cmd, "display") == 0) {
@@ -1036,6 +1057,7 @@ void shell_execute(void) {
 }
 
 int shell_execute_gui(int owner_pid, const char* command) {
+    /* Execute an authorized shell command with output captured by a GUI client. */
     virtual_tty_t* tty = tty_get_current();
     if (!tty || !command || owner_pid <= 0 ||
         window_manager_terminal_output(owner_pid, 0, 0) < 0) {

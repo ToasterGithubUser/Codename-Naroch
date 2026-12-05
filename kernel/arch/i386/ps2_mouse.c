@@ -2,6 +2,8 @@
 #include <kernel/ps2_mouse.h>
 #include <kernel/video.h>
 
+/* Initializes and decodes standard three-byte PS/2 mouse packets. */
+
 #define PS2_DATA 0x60
 #define PS2_STATUS 0x64
 #define PS2_COMMAND 0x64
@@ -44,6 +46,7 @@ static int read_controller_byte(uint8_t* value) {
     return 1;
 }
 
+/* Sends a command through the auxiliary channel and verifies the 0xFA ACK. */
 static int send_mouse_byte(uint8_t value) {
     if (!wait_input_empty()) {
         return 0;
@@ -66,6 +69,7 @@ static int send_mouse_byte(uint8_t value) {
     return 0;
 }
 
+/* Enables the auxiliary device and configures reset/default/reporting settings. */
 int ps2_mouse_init(void) {
     available = 0;
     packet_index = 0;
@@ -111,6 +115,7 @@ int ps2_mouse_is_available(void) {
     return available;
 }
 
+/* Sign-extends deltas and clamps movement to the current video surface. */
 static void decode_packet(void) {
     uint8_t flags = packet[0];
     if (flags & 0xC0) {
@@ -146,6 +151,7 @@ static void decode_packet(void) {
     mouse_state.packets++;
 }
 
+/* Collects complete packets from the controller without blocking the IRQ path. */
 void ps2_mouse_poll(void) {
     if (!available) {
         return;

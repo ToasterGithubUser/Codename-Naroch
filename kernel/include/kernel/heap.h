@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <stddef.h>
 
+/* Kernel heap allocator and the linked block metadata used by it. */
 // Заголовок каждого блока памяти в куче
 struct heap_header {
     size_t size;                 // Размер блока данных (БЕЗ учета размера самого заголовка)
@@ -16,6 +17,7 @@ typedef struct heap_header heap_header_t;
 void kheap_install(uint32_t start_address, uint32_t end_address);
 
 // Выделение памяти произвольного размера
+/* Allocate at least size bytes of kernel memory; returns NULL on failure. */
 void* kmalloc(size_t size);
 
 // Освобождение выделенной памяти

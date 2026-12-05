@@ -1,11 +1,12 @@
 #ifndef _KERNEL_TTY_H
 #define _KERNEL_TTY_H
+
+/* Text-terminal buffers, command capture, history, and virtual consoles. */
 #define TTY_DEFAULT_WIDTH 80
 #define TTY_DEFAULT_HEIGHT 25
 #define TTY_COMMAND_HISTORY_SIZE 8
 #include <stddef.h>
 #include <stdint.h>
-
 
 
 // Структура виртуального терминала

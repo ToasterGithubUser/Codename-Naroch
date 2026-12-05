@@ -3,6 +3,7 @@
 
 #include <stddef.h>
 
+/* Freestanding C++ allocation operators and placement-new helpers. */
 void* operator new(size_t size);
 void* operator new[](size_t size);
 void operator delete(void* pointer) noexcept;

@@ -4,6 +4,7 @@
 #include <sys/cdefs.h>
 #include <stddef.h>
 
+/* Process termination and heap allocation declarations. */
 #ifdef __cplusplus
 extern "C" {
 #endif

@@ -5,8 +5,10 @@
 #include <stddef.h>
 #include <kernel/ring3.h>
 
+/* Task/process control, wait states, scheduling, and per-task IPC state. */
 #define TASK_KEY_EVENT_CAPACITY 32
 
+/* A queued keyboard event with its keycode, release state, and character. */
 typedef struct {
     uint16_t key;
     uint8_t pressed;
@@ -14,6 +16,7 @@ typedef struct {
     uint16_t dropped;
 } task_key_event_t;
 
+/* Lifecycle state used by scheduler and wait-exit bookkeeping. */
 typedef enum {
     TASK_RUNNING,
     TASK_READY,
@@ -28,6 +31,7 @@ typedef enum {
     TASK_WAIT_TIMER
 } task_wait_kind_t;
 
+/* Per-process scheduler, wait, memory, and input state. */
 typedef struct task {
     int pid;
     uint32_t esp;

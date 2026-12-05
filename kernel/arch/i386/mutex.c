@@ -1,14 +1,18 @@
 #include <kernel/mutex.h>
 #include <kernel/task.h>
 
+/* Small spin mutex implementation; ownership is diagnostic metadata, not lock enforcement. */
+
 // Импортируем указатель на текущую задачу, чтобы знать, кто захватил мьютекс
 extern task_t* current_task;
 
+/* Initializes an unlocked mutex with no owning task. */
 void mutex_init(mutex_t* mutex) {
     mutex->lock = 0;
     mutex->holder_pid = -1;
 }
 
+/* Spins with atomic exchange until the lock value transitions from 1 to 0. */
 void mutex_lock(mutex_t* mutex) {
     uint32_t value = 1;
 
@@ -36,6 +40,7 @@ void mutex_lock(mutex_t* mutex) {
     }
 }
 
+/* Atomically releases the spin lock and clears ownership metadata. */
 void mutex_unlock(mutex_t* mutex) {
     mutex->holder_pid = -1;
     

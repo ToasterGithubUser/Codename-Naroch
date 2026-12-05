@@ -1,5 +1,6 @@
 #include <stddef.h>
 
+/* C runtime entry-point support for linker-provided constructor arrays. */
 typedef void (*init_function_t)(void);
 
 extern init_function_t __init_array_start[];
@@ -20,6 +21,7 @@ void __libc_init_array(void) {
     }
 }
 
+/* Run global destructors in reverse construction order. */
 void __libc_fini_array(void) {
     init_function_t* function = __fini_array_end;
     while (function != __fini_array_start) {

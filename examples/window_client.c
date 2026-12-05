@@ -7,47 +7,34 @@
 #include <unistd.h>
 #include <window.h>
 
+/*
+ * Window Client is a minimal standalone GUI process: it allocates and draws
+ * its own surface, presents it through the window API, then polls routed
+ * keyboard and mouse events until Escape or a window-close event arrives.
+ */
 int main(void) {
-    struct framebuffer_info display;
-    if (framebuffer_get_info(&display) < 0) {
-        return 1;
-    }
-
-    uint32_t window_id;
-    if (window_create("Window Client", 180, 130, 300, 180,
-                      &window_id) < 0) {
+    /* One call queries the display, creates the window, and allocates its surface. */
+    app_window_t window = {0};
+    if (app_window_open(&window, "Window Client", 180, 130, 300, 180) < 0) {
         return 2;
     }
-    uint32_t pitch = 300 * (display.bpp / 8);
-    uint32_t length = pitch * 180;
-    uint8_t* pixels = malloc(length);
-    if (!pixels) {
-        window_destroy(window_id);
-        return 3;
-    }
-
-    struct framebuffer_info surface = display;
-    surface.width = 300;
-    surface.height = 180;
-    surface.pitch = pitch;
-    surface.buffer_size = length;
-    memset(pixels, 0, length);
-    for (uint32_t y = 0; y < surface.height; y++) {
-        for (uint32_t x = 0; x < surface.width; x++) {
-            framebuffer_put_pixel(pixels, &surface, x, y,
-                                  238, 230, 205);
-        }
-    }
-    if (window_draw_text(pixels, &surface, 16, 20,
-                         "Independent user process", 32, 32, 32) < 0 ||
-        window_draw_text(pixels, &surface, 16, 48,
-                         "The kernel routes focus and input.", 32, 32, 32) < 0 ||
-        window_present(window_id, pixels, length) < 0) {
-        free(pixels);
-        window_destroy(window_id);
+    /* Use the managed drawing helpers; no manual pitch or pixel loops needed. */
+    graphics_color_t background = graphics_rgb(238, 230, 205);
+    graphics_color_t ink = graphics_rgb(32, 32, 32);
+    graphics_color_t accent = graphics_rgb(40, 100, 180);
+    if (app_window_clear(&window, background) < 0 ||
+        app_window_draw_text(&window, 16, 20,
+                             "Independent user process", ink) < 0 ||
+        app_window_draw_text(&window, 16, 48,
+                             "The kernel routes focus and input.", ink) < 0 ||
+        app_window_draw_rect(&window, 8, 8, 284, 164, accent) < 0 ||
+        app_window_draw_line(&window, 16, 80, 284, 80, accent) < 0 ||
+        app_window_present(&window) < 0) {
+        app_window_close(&window);
         return 4;
     }
 
+    /* Readiness markers let tests synchronize with this event-driven program. */
     puts("WINDOW_CLIENT_READY");
     struct timespec delay = {0, 10000000};
     struct key_event key;
@@ -55,6 +42,7 @@ int main(void) {
     int closing = 0;
     int saw_mouse_move = 0;
     int saw_mouse_button = 0;
+    /* Poll input and window events, yielding briefly between iterations. */
     while (!closing) {
         int key_result;
         while ((key_result = key_poll(&key)) == 1) {
@@ -62,13 +50,14 @@ int main(void) {
                 closing = 1;
             }
         }
+        /* Key polling can fail independently of the window-event queue. */
         if (key_result < 0) {
-            free(pixels);
-            window_destroy(window_id);
+            app_window_close(&window);
             return 5;
         }
         int event_result;
         while ((event_result = window_poll_event(&event)) == 1) {
+            /* Emit each input marker once so automated checks stay deterministic. */
             if (event.type == WINDOW_EVENT_CLOSE) {
                 closing = 1;
             } else if (event.type == WINDOW_EVENT_MOUSE_MOVE &&
@@ -82,22 +71,19 @@ int main(void) {
             }
         }
         if (event_result < 0) {
-            free(pixels);
-            window_destroy(window_id);
+            app_window_close(&window);
             return 8;
         }
         if (nanosleep(&delay, 0) < 0) {
-            free(pixels);
-            window_destroy(window_id);
+            app_window_close(&window);
             return 6;
         }
     }
 
+    /* Destroy the kernel window before releasing the client-owned pixel buffer. */
     puts("WINDOW_CLIENT_CLOSED");
-    if (window_destroy(window_id) < 0) {
-        free(pixels);
+    if (app_window_close(&window) < 0) {
         return 7;
     }
-    free(pixels);
     return 0;
 }

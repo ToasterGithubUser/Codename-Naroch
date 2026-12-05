@@ -2,11 +2,14 @@
 #include <kernel/pc_speaker.h>
 #include <kernel/timer.h>
 
+/* Drives the PC speaker as an interrupt-safe PIT channel-2 square-wave tone. */
+
 #define PIT_CHANNEL_2 0x42
 #define PIT_COMMAND 0x43
 #define SPEAKER_CONTROL 0x61
 #define PIT_FREQUENCY 1193182U
 
+/* Programs PIT channel 2 for a tone, enables the gate, waits, then silences the speaker. */
 void pc_speaker_beep(uint32_t frequency, uint32_t duration_ms) {
     if (frequency < 20 || frequency > 20000 || !duration_ms) {
         return;

@@ -1,6 +1,7 @@
 SYSTEM_HEADER_PROJECTS="libc kernel"
 PROJECTS="libc kernel"
 
+# Central configuration is sourced by build and packaging scripts.
 export MAKE=${MAKE:-make}
 export HOST=${HOST:-$(./default-host.sh)}
 

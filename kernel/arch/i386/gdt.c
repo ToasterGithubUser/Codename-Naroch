@@ -1,11 +1,15 @@
 #include <kernel/gdt.h>
 #include <string.h>
+
+/* Builds the flat 32-bit GDT and TSS used for kernel/user ring transitions. */
+
 // Our table contains 3 entries: Null, Kernel Code, Kernel Data
 // Теперь у нас 4 записи в GDT
 gdt_entry_t gdt_entries[6]; 
 gdt_ptr_t   gdt_ptr;
 tss_entry_t tss_entry; 
 
+/* Packs a base, limit, access byte, and granularity byte into one GDT entry. */
 static void gdt_set_gate(int32_t num, uint32_t base, uint32_t limit, uint8_t access, uint8_t gran) {
     gdt_entries[num].base_low    = (base & 0xFFFF);
     gdt_entries[num].base_middle = (base >> 16) & 0xFF;
@@ -18,6 +22,7 @@ static void gdt_set_gate(int32_t num, uint32_t base, uint32_t limit, uint8_t acc
     gdt_entries[num].access      = access;
 }
 
+/* Installs null, kernel, user, and TSS descriptors, then loads the GDT and task register. */
 void gdt_install(void) {
     // Размер GDT теперь под 4 элемента
     gdt_ptr.limit = (sizeof(gdt_entry_t) * 6) - 1;
@@ -66,6 +71,7 @@ void gdt_install(void) {
     );
 }
 
+/* Updates ESP0 so privilege transitions from ring 3 use the current kernel stack. */
 void gdt_set_kernel_stack(uint32_t stack_top) {
     tss_entry.esp0 = stack_top;
 }

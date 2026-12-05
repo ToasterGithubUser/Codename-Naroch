@@ -8,9 +8,16 @@
 #include <unistd.h>
 #include <window.h>
 
+/*
+ * Naroch GUI Terminal is a small user-space shell window. It owns a bounded
+ * transcript and editable command line, polls keyboard/window events, and
+ * redraws only when content changes. Built-ins use the shared kernel shell;
+ * executable commands use spawn()/waitpid() and collect captured output.
+ */
 #define TERMINAL_COLUMNS 96
 #define TERMINAL_ROWS 256
 #define COMMAND_LENGTH 256
+/* Fixed storage keeps transcript and command editing independent of the heap. */
 static char transcript[TERMINAL_COLUMNS * TERMINAL_ROWS];
 static size_t transcript_length;
 static char command[COMMAND_LENGTH];
@@ -19,6 +26,7 @@ static size_t command_length;
 static void append_character(char character);
 
 static void append_character(char character) {
+    /* Keep a bounded, line-based transcript so rendering never grows indefinitely. */
     if (character == '\r') {
         return;
     }
@@ -39,6 +47,7 @@ static void append_character(char character) {
 }
 
 static void append_unsigned(unsigned int value) {
+    /* Convert decimal digits backward, then append them in display order. */
     char digits[10];
     size_t length = 0;
     do {
@@ -51,12 +60,14 @@ static void append_unsigned(unsigned int value) {
 }
 
 static void append_text(const char* text) {
+    /* Send all output through the same bounded transcript path. */
     while (*text) {
         append_character(*text++);
     }
 }
 
 static void append_status(int status) {
+    /* Avoid signed overflow when formatting the most-negative int value. */
     unsigned int value = status < 0
         ? (unsigned int)(-(status + 1)) + 1U : (unsigned int)status;
     if (status < 0) {
@@ -66,6 +77,8 @@ static void append_status(int status) {
 }
 
 static int split_arguments(char* line, char* arguments[]) {
+    /* Split quoted or whitespace-separated words in place for spawn(). */
+    /* The write cursor never advances beyond the read cursor. */
     int count = 0;
     char* cursor = line;
     while (*cursor) {
@@ -101,6 +114,7 @@ static int split_arguments(char* line, char* arguments[]) {
 }
 
 static int has_prefix(const char* text, const char* prefix) {
+    /* Used to recognize the optional "exec " command prefix. */
     while (*prefix) {
         if (*text++ != *prefix++) {
             return 0;
@@ -110,6 +124,7 @@ static int has_prefix(const char* text, const char* prefix) {
 }
 
 static int first_argument_is_elf(const char* text) {
+    /* Allow launching a program when its first token ends in .elf. */
     while (*text == ' ' || *text == '\t') {
         text++;
     }
@@ -127,6 +142,7 @@ static int first_argument_is_elf(const char* text) {
 }
 
 static void drain_program_output(uint8_t* output, size_t capacity) {
+    /* Drain the kernel's captured-output queue until empty or on error. */
     int amount;
     while ((amount = window_terminal_output_read(output, capacity)) > 0) {
         for (int i = 0; i < amount; i++) {
@@ -139,6 +155,8 @@ static void drain_program_output(uint8_t* output, size_t capacity) {
 }
 
 static int run_program_command(void) {
+    /* Detect executable invocations, then wait and copy their terminal output back. */
+    /* Return zero only when this line should be handled by the built-in shell. */
     const char* input = command;
     if (has_prefix(command, "exec ")) {
         input += 5;
@@ -160,7 +178,10 @@ static int run_program_command(void) {
         return 1;
     }
 
-    /* Wait in user mode so task scheduling never yields from a syscall frame. */
+    /*
+     * Wait in user mode so scheduling never yields from inside a syscall.
+     * The kernel routes this child's output to this window's capture queue.
+     */
     pid_t child = spawn(arguments[0], arguments);
     if (child < 0) {
         append_text("Could not start program (");
@@ -184,6 +205,7 @@ static int run_program_command(void) {
 
 static int render_terminal(uint32_t window_id, uint8_t* pixels,
                            const struct framebuffer_info* info) {
+    /* Render the newest transcript lines and command prompt at 16-pixel line height. */
     uint32_t bytes_per_pixel = info->bpp / 8;
     uint32_t pitch = info->width * bytes_per_pixel;
     struct framebuffer_info surface = *info;
@@ -193,6 +215,7 @@ static int render_terminal(uint32_t window_id, uint8_t* pixels,
 
     uint32_t visible_rows = info->height > 56
         ? (info->height - 56) / 16 : 1;
+    /* Find the transcript suffix that fits above the command prompt. */
     size_t start = transcript_length;
     uint32_t rows = 0;
     while (start && rows < visible_rows) {
@@ -241,6 +264,7 @@ static int render_terminal(uint32_t window_id, uint8_t* pixels,
 }
 
 static int32_t terminal_prompt_y(const struct framebuffer_info* info) {
+    /* Keep prompt placement consistent with render_terminal()'s line wrapping. */
     uint32_t visible_rows = info->height > 56
         ? (info->height - 56) / 16 : 1;
     size_t start = transcript_length;
@@ -277,6 +301,7 @@ static int32_t terminal_prompt_y(const struct framebuffer_info* info) {
 
 static int render_input_line(uint32_t window_id, uint8_t* pixels,
                              const struct framebuffer_info* info) {
+    /* Update only the prompt row while editing instead of redrawing the window. */
     int32_t y = terminal_prompt_y(info);
     if (y + 22 >= (int32_t)info->height) {
         return 1;
@@ -300,6 +325,7 @@ static int render_input_line(uint32_t window_id, uint8_t* pixels,
 
 static void run_graphics_test(uint32_t window_id, uint8_t* pixels,
                               const struct framebuffer_info* info) {
+    /* Fill the surface with eight vertical color bars to verify pixel output. */
     static const uint8_t colors[8][3] = {
         {255, 0, 0}, {0, 255, 0}, {0, 0, 255}, {255, 255, 0},
         {0, 255, 255}, {255, 0, 255}, {255, 255, 255}, {0, 0, 0}
@@ -333,6 +359,10 @@ static void run_graphics_test(uint32_t window_id, uint8_t* pixels,
 
 static void run_command(uint32_t window_id, uint8_t* pixels,
                         const struct framebuffer_info* info) {
+    /*
+     * Handle local commands first; send executable lines to spawn(), and pass
+     * everything else to the shared kernel shell while capturing its output.
+     */
     command[command_length] = '\0';
     append_text(command);
     append_character('\n');
@@ -340,6 +370,7 @@ static void run_command(uint32_t window_id, uint8_t* pixels,
         return;
     }
 
+    /* "clear" and "gfx-test" are local; other commands use kernel interfaces. */
     if (!strcmp(command, "clear")) {
         transcript_length = 0;
     } else if (!strcmp(command, "gfx-test")) {
@@ -371,7 +402,12 @@ static void run_command(uint32_t window_id, uint8_t* pixels,
 }
 
 int main(void) {
+    /*
+     * Create a display-sized terminal window, then poll input and output until
+     * Escape or the window manager's close event requests termination.
+     */
     struct framebuffer_info display;
+    /* The renderer assumes 8-pixel glyphs and a minimum size for its prompt. */
     if (framebuffer_get_info(&display) < 0 ||
         (display.bpp != 24 && display.bpp != 32) ||
         display.width < 420 || display.height < 320) {
@@ -388,6 +424,7 @@ int main(void) {
         height = 440;
     }
     uint32_t window_id = 0;
+    /* Leave room for the desktop borders, but cap the window's maximum size. */
     if (window_create("Naroch Terminal", 24, 38, width, height,
                       &window_id) < 0) {
         return 2;
@@ -412,6 +449,10 @@ int main(void) {
     int open_window = 1;
     int dirty = 1;
     int input_dirty = 0;
+    /*
+     * `dirty` means transcript/output changed; `input_dirty` permits a cheaper
+     * partial update when only the editable command line changed.
+     */
     while (open_window) {
         int key_result;
         while ((key_result = key_poll(&key)) == 1) {
@@ -438,6 +479,7 @@ int main(void) {
                 input_dirty = 1;
             }
         }
+        /* EACCES means this process is not focused; it is not fatal. */
         if (key_result < 0 && errno != EACCES) {
             free(pixels);
             window_destroy(window_id);
@@ -455,6 +497,7 @@ int main(void) {
             return 5;
         }
 
+        /* Asynchronous output (for example a shell command) also dirties the UI. */
         int amount;
         while ((amount = window_terminal_output_read(
                     output, sizeof(output))) > 0) {

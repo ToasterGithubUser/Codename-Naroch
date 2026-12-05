@@ -1,6 +1,8 @@
 #include <kernel/io.h>
 #include <kernel/pci.h>
 
+/* Enumerates PCI configuration space and exposes a bounded, stable device table. */
+
 #define PCI_CONFIG_ADDRESS 0x0CF8
 #define PCI_CONFIG_DATA 0x0CFC
 
@@ -8,6 +10,7 @@ static pci_device_t devices[PCI_MAX_DEVICES];
 static uint32_t device_count;
 static int device_list_truncated;
 
+/* Reads an aligned 32-bit PCI register using the conventional 0xCF8/0xCFC ports. */
 uint32_t pci_read_config32(uint8_t bus, uint8_t device,
                            uint8_t function, uint8_t offset) {
     uint32_t address = 0x80000000U |
@@ -17,6 +20,7 @@ uint32_t pci_read_config32(uint8_t bus, uint8_t device,
     return inl(PCI_CONFIG_DATA);
 }
 
+/* Writes a 16-bit PCI register, selecting the high or low data-port word by offset. */
 void pci_write_config16(uint8_t bus, uint8_t device, uint8_t function,
                         uint8_t offset, uint16_t value) {
     uint32_t address = 0x80000000U |
@@ -26,6 +30,7 @@ void pci_write_config16(uint8_t bus, uint8_t device, uint8_t function,
     outw((uint16_t)(PCI_CONFIG_DATA + (offset & 2)), value);
 }
 
+/* Scans buses/devices/functions and records identity, class, and header information. */
 void pci_init(void) {
     device_count = 0;
     device_list_truncated = 0;

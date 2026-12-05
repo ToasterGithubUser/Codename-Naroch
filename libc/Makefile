@@ -1,8 +1,10 @@
+# Select the cross-toolchain from the configured host/target architecture.
 DEFAULT_HOST!=../default-host.sh
 HOST?=DEFAULT_HOST
 HOSTARCH!=../target-triplet-to-arch.sh $(HOST)
 CXX:=$(HOST)-g++
 
+# Keep caller-provided optimization, include, and link options where possible.
 CFLAGS?=-O2 -g
 CPPFLAGS?=
 LDFLAGS?=
@@ -19,6 +21,7 @@ CPPFLAGS:=$(CPPFLAGS) -D__is_libc -Iinclude
 LIBK_CFLAGS:=$(CFLAGS)
 LIBK_CPPFLAGS:=$(CPPFLAGS) -D__is_libk
 
+# Architecture-specific flags and object lists are supplied here.
 ARCHDIR=arch/$(HOSTARCH)
 
 include $(ARCHDIR)/make.config
@@ -28,6 +31,7 @@ CPPFLAGS:=$(CPPFLAGS) $(ARCH_CPPFLAGS)
 LIBK_CFLAGS:=$(LIBK_CFLAGS) $(KERNEL_ARCH_CFLAGS)
 LIBK_CPPFLAGS:=$(LIBK_CPPFLAGS) $(KERNEL_ARCH_CPPFLAGS)
 
+# Base freestanding library objects; kernel builds use their .libk.o forms.
 FREEOBJS=\
 $(ARCH_FREEOBJS) \
 stdio/printf.o \
@@ -42,6 +46,7 @@ string/strlen.o \
 string/strcmp.o \
 string/strcpy.o \
 
+# Optional hosted objects are kept separate from freestanding objects.
 HOSTEDOBJS=\
 $(ARCH_HOSTEDOBJS) \
 
@@ -53,9 +58,11 @@ LIBK_OBJS=$(FREEOBJS:.o=.libk.o)
 
 #BINARIES=libc.a libk.a # Not ready for libc yet.
 BINARIES=libk.a
+# User library includes syscall/runtime support and user-specific object builds.
 USEROBJS=\
 user/syscall.user.o \
 user/window.user.o \
+user/graphics.user.o \
 user/runtime.user.o \
 user/cxxabi.user.o \
 stdlib/malloc.user.o \
@@ -74,6 +81,7 @@ string/strcpy.user.o \
 BINARIES+=libu.a
 
 .PHONY: all clean install install-headers install-libs
+# Suffix rules distinguish ordinary, kernel, and user object configurations.
 .SUFFIXES: .o .libk.o .user.o .c .cpp .S
 
 all: $(BINARIES)
@@ -103,6 +111,7 @@ libu.a: $(USEROBJS)
 	$(CXX) -MD -c $< -o $@ -std=gnu++17 $(CFLAGS) $(CPPFLAGS) \
 		-fno-exceptions -fno-rtti
 
+# Kernel variants add kernel-specific flags and the __is_libk selection.
 .c.libk.o:
 	$(CC) -MD -c $< -o $@ -std=gnu11 $(LIBK_CFLAGS) $(LIBK_CPPFLAGS)
 
@@ -116,6 +125,7 @@ clean:
 
 install: install-headers install-libs
 
+# Install public headers and the libraries/linker support for user programs.
 install-headers:
 	mkdir -p $(DESTDIR)$(INCLUDEDIR)
 	cp -R --preserve=timestamps include/. $(DESTDIR)$(INCLUDEDIR)/.

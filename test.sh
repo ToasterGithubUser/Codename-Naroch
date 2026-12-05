@@ -1,6 +1,7 @@
 #!/bin/sh
 set -eu
 
+# Run the in-VM integration suite, then verify the live installer from a fresh disk.
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 cd "$ROOT"
 PATH="$HOME/opt/cross/bin:$PATH"
@@ -8,6 +9,7 @@ export PATH
 . ./config.sh
 
 ./iso.sh
+# Keep all generated disks and ELF fixtures private to this test invocation.
 tmpdir=$(mktemp -d)
 qemu_pid=
 cleanup() {
@@ -20,6 +22,7 @@ cleanup() {
 trap cleanup EXIT HUP INT TERM
 
 python3 tests/create_fat32.py "$tmpdir/fat32.img"
+# Build one ELF fixture for every API and process behavior exercised below.
 ./compile-elf.sh -o "$tmpdir/gfxcheck.elf" tests/graphics_input_test.c
 ./compile-elf.sh -o "$tmpdir/child.elf" tests/elf_child.c
 ./compile-elf.sh -o "$tmpdir/desktop.elf" examples/classic_desktop.c
@@ -59,6 +62,7 @@ import socket
 import sys
 import time
 
+# QEMU's monitor socket is asynchronous, so wait briefly for it to accept commands.
 monitor_path, serial_path = sys.argv[1:]
 deadline = time.monotonic() + 40
 monitor = None
@@ -133,6 +137,7 @@ def run_command(command, tab_after=None):
                        "\n" + log_text()[-5000:])
 
 def run_interactive_graphics_test():
+    # Held-key and queue-burst stages deliberately exercise Ring-3 input semantics.
     before = log_text().count("naroch:")
     for character in "./gfxcheck.elf":
         send_key({
@@ -179,6 +184,7 @@ def run_interactive_graphics_test():
     run_command("help")
 
 def run_window_api_test():
+    # Window focus and Escape handling are checked through a parent/child ELF pair.
     before = log_text().count("naroch:")
     for character in "./wparent.elf":
         send_key({

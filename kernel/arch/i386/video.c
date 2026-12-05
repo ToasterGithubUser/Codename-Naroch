@@ -2,6 +2,8 @@
 #include <kernel/video.h>
 #include <string.h>
 
+/* Multiboot framebuffer/text backend with font, palette, and damaged-region rendering. */
+
 #define MULTIBOOT_INFO_FRAMEBUFFER (1U << 12)
 #define VIDEO_FRAMEBUFFER_VIRTUAL 0x3E000000U
 #define VIDEO_BACKBUFFER_VIRTUAL 0x3D000000U
@@ -223,6 +225,7 @@ static uint32_t color_for_attribute(uint8_t attribute, int foreground) {
     return palette_pixels[index];
 }
 
+/* Initializes framebuffer or text mode and allocates a 16 MB virtual presentation area. */
 void video_init(const multiboot_info_t* boot_info) {
     framebuffer = 0;
     backbuffer = 0;
@@ -311,6 +314,7 @@ void video_init(const multiboot_info_t* boot_info) {
     }
 }
 
+/* Reports whether a linear framebuffer is active. */
 int video_is_framebuffer(void) {
     return framebuffer != 0;
 }
@@ -399,12 +403,14 @@ int video_present_rect(const void* pixels, size_t length,
     return 1;
 }
 
+/* Selects the software backbuffer for an atomic frame update. */
 void video_begin_frame(void) {
     if (backbuffer && frame_depth != UINT32_MAX) {
         frame_depth++;
     }
 }
 
+/* Copies damaged backbuffer regions to the hardware framebuffer and clears damage. */
 void video_end_frame(void) {
     if (!backbuffer || !frame_depth) {
         return;

@@ -4,8 +4,14 @@
 #include <kernel/pci.h>
 #include <kernel/paging.h>
 #include <kernel/pmm.h>
+#include <kernel/usb.h>
 #include <string.h>
 
+/*
+ * Sector I/O facade for AHCI, legacy ATA PIO, and (as a final fallback) UHCI
+ * USB mass storage. The filesystem calls this interface without knowing which
+ * controller owns the active disk.
+ */
 #define ATA_DATA        0x1F0
 #define ATA_ERROR       0x1F1
 #define ATA_SECTOR_COUNT 0x1F2
@@ -45,8 +51,10 @@ static uint32_t* ahci_command_list;
 static uint32_t* ahci_received_fis;
 static uint32_t* ahci_command_tables[2];
 static uint32_t ahci_sector_count;
+static int usb_storage_active;
 
 typedef struct __attribute__((packed)) {
+    /* AHCI command header points at one command table and its PRDT. */
     uint16_t flags;
     uint16_t physical_region_count;
     uint32_t transferred;
@@ -56,6 +64,7 @@ typedef struct __attribute__((packed)) {
 } ahci_command_header_t;
 
 typedef struct __attribute__((packed)) {
+    /* One PRDT entry describes the sector buffer DMA transfer. */
     uint32_t data_base;
     uint32_t data_base_upper;
     uint32_t reserved;
@@ -63,6 +72,7 @@ typedef struct __attribute__((packed)) {
 } ahci_prdt_entry_t;
 
 typedef struct __attribute__((packed)) {
+    /* FIS, optional ATAPI command, and one data-buffer descriptor. */
     uint8_t command_fis[64];
     uint8_t atapi_command[16];
     uint8_t reserved[48];
@@ -70,6 +80,7 @@ typedef struct __attribute__((packed)) {
 } ahci_command_table_t;
 
 static int ahci_find_controller(uint32_t* abar) {
+    /* Locate a PCI AHCI function and return its memory-mapped base address. */
     for (uint32_t i = 0; i < pci_device_count(); i++) {
         const pci_device_t* device = pci_device_at(i);
         if (!device || device->class_code != 0x01 ||
@@ -94,6 +105,7 @@ static int ahci_find_controller(uint32_t* abar) {
 }
 
 static void ahci_stop_port(volatile uint32_t* port) {
+    /* Stop command processing and FIS reception before freeing DMA memory. */
     port[0x18 / 4] &= ~AHCI_PORT_CMD_ST;
     for (uint32_t i = 0; i < AHCI_COMMAND_TIMEOUT; i++) {
         if (!(port[0x18 / 4] & AHCI_PORT_CMD_CR)) {
@@ -109,6 +121,7 @@ static void ahci_stop_port(volatile uint32_t* port) {
 }
 
 static void ahci_free_port_memory(void) {
+    /* Release DMA pages used during controller/port probing. */
     if (ahci_command_list) {
         pmm_free_block(ahci_command_list);
     }
@@ -128,6 +141,7 @@ static void ahci_free_port_memory(void) {
 }
 
 static ahci_command_table_t* ahci_table_for(uint32_t slot) {
+    /* Two pages hold the 32 command tables, each aligned to 256 bytes. */
     uint32_t page_index = slot / 16;
     uint32_t table_index = slot % 16;
     return (ahci_command_table_t*)((uint8_t*)ahci_command_tables[page_index] +
@@ -136,6 +150,7 @@ static ahci_command_table_t* ahci_table_for(uint32_t slot) {
 
 static int ahci_issue_command(uint8_t command, uint32_t lba,
                               const void* buffer, int write) {
+    /* Issue one queued ATA command and wait synchronously for completion. */
     if (!ahci_port || !buffer || (uint32_t)buffer >= 0x02000000U ||
         (uint32_t)buffer + ATA_SECTOR_SIZE < (uint32_t)buffer ||
         (uint32_t)buffer + ATA_SECTOR_SIZE > 0x02000000U) {
@@ -195,6 +210,7 @@ static int ahci_issue_command(uint8_t command, uint32_t lba,
 }
 
 static int ahci_initialize(uint32_t* sector_count) {
+    /* Enable AHCI, find a connected SATA disk, and identify its capacity. */
     uint32_t abar;
     ahci_hba = 0;
     ahci_sector_count = 0;
@@ -316,6 +332,7 @@ static int ahci_initialize(uint32_t* sector_count) {
 }
 
 static void ata_delay_400ns(void) {
+    /* Four alternate-status reads provide the device-required settling delay. */
     inb(ATA_ALT_STATUS);
     inb(ATA_ALT_STATUS);
     inb(ATA_ALT_STATUS);
@@ -323,6 +340,7 @@ static void ata_delay_400ns(void) {
 }
 
 static int ata_wait(int require_data) {
+    /* Poll status until the device is ready, errors, or the bounded wait ends. */
     for (uint32_t i = 0; i < ATA_WAIT_LIMIT; i++) {
         uint8_t status = inb(ATA_STATUS);
 
@@ -345,6 +363,7 @@ static int ata_wait(int require_data) {
 }
 
 static int ata_select_sector(uint32_t lba, uint8_t command) {
+    /* Select one LBA28 sector and launch the requested PIO command. */
     if (!ata_sector_count || lba >= ata_sector_count || lba > 0x0FFFFFFF) {
         return 0;
     }
@@ -360,6 +379,7 @@ static int ata_select_sector(uint32_t lba, uint8_t command) {
 }
 
 static int ata_pio_init(uint32_t* sector_count) {
+    /* Identify the legacy primary-master ATA disk and cache its sector count. */
     uint16_t identify[256];
 
     ata_sector_count = 0;
@@ -417,6 +437,7 @@ static int ata_pio_init(uint32_t* sector_count) {
 }
 
 static int ata_pio_read_sector(uint32_t lba, void* buffer) {
+    /* Read one sector from the selected ATA device into caller-owned memory. */
     if (!buffer || !ata_select_sector(lba, 0x20)) {
         return 0;
     }
@@ -429,6 +450,7 @@ static int ata_pio_read_sector(uint32_t lba, void* buffer) {
 }
 
 static int ata_pio_write_sector(uint32_t lba, const void* buffer) {
+    /* Write one sector, then issue cache flush before reporting success. */
     if (!buffer || !ata_select_sector(lba, 0x30)) {
         return 0;
     }
@@ -446,28 +468,49 @@ static int ata_pio_write_sector(uint32_t lba, const void* buffer) {
 }
 
 int ata_init(uint32_t* sector_count) {
+    /* Prefer AHCI, then ATA PIO, and only then probe UHCI USB storage. */
+    usb_storage_active = 0;
     if (ahci_initialize(sector_count)) {
         return 1;
     }
-    return ata_pio_init(sector_count);
+    if (ata_pio_init(sector_count)) {
+        return 1;
+    }
+    if (!uhci_msc_init(sector_count)) {
+        return 0;
+    }
+    usb_storage_active = 1;
+    return 1;
 }
 
 int ata_read_sector(uint32_t lba, void* buffer) {
+    /* Dispatch reads to the one backend selected during initialization. */
     if (ahci_port) {
         return lba < ahci_sector_count &&
             ahci_issue_command(0x25, lba, buffer, 0);
+    }
+    if (usb_storage_active) {
+        return uhci_msc_read_sector(lba, buffer);
     }
     return ata_pio_read_sector(lba, buffer);
 }
 
 int ata_write_sector(uint32_t lba, const void* buffer) {
+    /* Dispatch writes to the one backend selected during initialization. */
     if (ahci_port) {
         return lba < ahci_sector_count &&
             ahci_issue_command(0x35, lba, buffer, 1);
+    }
+    if (usb_storage_active) {
+        return uhci_msc_write_sector(lba, buffer);
     }
     return ata_pio_write_sector(lba, buffer);
 }
 
 const char* ata_backend_name(void) {
-    return ahci_port ? "AHCI" : "ATA PIO";
+    /* Expose the active backend name for mount and diagnostic messages. */
+    if (ahci_port) {
+        return "AHCI";
+    }
+    return usb_storage_active ? "USB mass storage (UHCI)" : "ATA PIO";
 }

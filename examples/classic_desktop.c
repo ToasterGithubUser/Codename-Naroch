@@ -7,14 +7,25 @@
 #include <time.h>
 #include <unistd.h>
 #include <window.h>
+#include "../kernel/include/kernel/syscall.h"
 
+/*
+ * Classic Desktop is a compact framebuffer/window demo. It checks display and
+ * window API errors, paints a client-owned gradient surface, validates that an
+ * invalid presentation is rejected, and then launches the GUI terminal.
+ */
 int main(void) {
+    /* Reject unsupported pixel formats before calculating surface storage. */
     struct framebuffer_info display;
     if (framebuffer_get_info(&display) < 0 ||
         (display.bpp != 24 && display.bpp != 32)) {
         return 1;
     }
 
+    /*
+     * The first create call intentionally uses invalid dimensions to exercise
+     * EINVAL; the second call creates the actual desktop/about window.
+     */
     uint32_t window_id = 0;
     if (window_create("bad", 10, 40, 0, 100, &window_id) != -1 ||
         errno != EINVAL ||
@@ -23,6 +34,7 @@ int main(void) {
         return 2;
     }
 
+    /* Pitch is bytes per row; the window receives this process-owned buffer. */
     uint32_t pitch = 400 * (display.bpp / 8);
     uint32_t length = pitch * 240;
     uint8_t* pixels = malloc(length);
@@ -36,6 +48,7 @@ int main(void) {
     surface.height = 240;
     surface.pitch = pitch;
     surface.buffer_size = length;
+    /* Vary red horizontally and green vertically to make a simple gradient. */
     for (uint32_t y = 0; y < surface.height; y++) {
         for (uint32_t x = 0; x < surface.width; x++) {
             uint8_t red = (uint8_t)(32 + x / 2);
@@ -48,8 +61,13 @@ int main(void) {
             }
         }
     }
+    /* Retained legacy build-label buffer; its formatting is currently disabled. */
+    char welcome_text[64];
+//snprintf(welcome_text, sizeof(welcome_text),
+  //       "Welcome to NarochOS Build %d", syscall_return_build_num());
+    /* A one-byte-short buffer must fail instead of reading past its end. */
     if (window_draw_text(pixels, &surface, 18, 24,
-                         "Welcome to Naroch", 255, 255, 255) < 0 ||
+                         "test", 255, 255, 255) < 0 ||
         window_draw_text(pixels, &surface, 18, 52,
                          "Drag the title bar; press Escape to quit.",
                          255, 255, 255) < 0 ||
@@ -61,6 +79,7 @@ int main(void) {
         return 5;
     }
 
+    /* Spawn the separate GUI terminal and keep the demo window alive for it. */
     puts("CLASSIC_DESKTOP_READY");
     char* terminal_arguments[] = {"terminal.elf", 0};
     pid_t terminal = spawn("./terminal.elf", terminal_arguments);

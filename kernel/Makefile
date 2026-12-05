@@ -2,6 +2,7 @@ DEFAULT_HOST!=../default-host.sh
 HOST?=DEFAULT_HOST
 HOSTARCH!=../target-triplet-to-arch.sh $(HOST)
 
+# Keep the kernel freestanding; architecture-specific flags are appended below.
 CFLAGS?=-O2 -g
 CPPFLAGS?=
 LDFLAGS?=
@@ -22,6 +23,7 @@ ARCHDIR=arch/$(HOSTARCH)
 
 include $(ARCHDIR)/make.config
 
+# The architecture config supplies low-level objects and any target-specific options.
 CFLAGS:=$(CFLAGS) $(KERNEL_ARCH_CFLAGS)
 CPPFLAGS:=$(CPPFLAGS) $(KERNEL_ARCH_CPPFLAGS)
 LDFLAGS:=$(LDFLAGS) $(KERNEL_ARCH_LDFLAGS)
@@ -33,6 +35,7 @@ kernel/vfs.o \
 kernel/net.o \
 kernel/kernel.o \
 
+# CRT objects bracket kernel objects so compiler-provided initialization sections link.
 OBJS=\
 $(ARCHDIR)/crti.o \
 $(ARCHDIR)/crtbegin.o \
@@ -54,6 +57,7 @@ $(ARCHDIR)/crtn.o \
 
 all: myos.kernel
 
+# Link with the architecture script, then verify the Multiboot header is discoverable.
 myos.kernel: $(OBJS) $(ARCHDIR)/linker.ld
 	$(CC) -T $(ARCHDIR)/linker.ld -o $@ $(CFLAGS) $(LINK_LIST)
 	grub-file --is-x86-multiboot myos.kernel
@@ -61,6 +65,7 @@ myos.kernel: $(OBJS) $(ARCHDIR)/linker.ld
 $(ARCHDIR)/crtbegin.o $(ARCHDIR)/crtend.o:
 	OBJ=`$(CC) $(CFLAGS) $(LDFLAGS) -print-file-name=$(@F)` && cp "$$OBJ" $@
 
+# Dependency files are emitted by the compiler alongside each object during compilation.
 .c.o:
 	$(CC) -MD -c $< -o $@ -std=gnu11 $(CFLAGS) $(CPPFLAGS)
 

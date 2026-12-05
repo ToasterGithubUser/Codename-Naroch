@@ -5,6 +5,7 @@
 
 #include <stddef.h>
 
+/* Byte-memory operations and conventional C string operations. */
 #ifdef __cplusplus
 extern "C" {
 #endif

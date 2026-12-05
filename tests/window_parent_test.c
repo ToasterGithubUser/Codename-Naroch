@@ -7,6 +7,7 @@
 #include <window.h>
 
 int main(void) {
+    /* This parent deliberately exercises child focus and window presentation. */
     uint32_t parent_window = 0;
     if (window_create("Parent test", 40, 50, 300, 160,
                       &parent_window) < 0) {

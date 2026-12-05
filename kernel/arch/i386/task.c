@@ -9,6 +9,8 @@
 #include <kernel/hal.h>
 #include <string.h>
 
+/* Cooperative round-robin tasks, ELF ring-3 creation, wait/reap, and context switching. */
+
 #define PAGE_SIZE 4096U
 #define USER_CODE_ADDRESS 0x40000000U
 #define USER_STACK_ADDRESS 0x40001000U
@@ -67,6 +69,7 @@ typedef struct {
 static task_exit_record_t exit_history[TASK_EXIT_HISTORY_SIZE];
 static uint32_t exit_history_next;
 
+/* Builds an iret-compatible initial stack by descending from the kernel stack top. */
 static void push_word(uint32_t** stack, uint32_t value) {
     *--(*stack) = value;
 }
@@ -80,6 +83,7 @@ static void task_exit(void) {
     hal_cpu_halt();
 }
 
+/* Allocates task metadata and an 8 KiB kernel stack, inheriting the current address space. */
 static task_t* task_allocate(void) {
     task_t* task = (task_t*)kmalloc(sizeof(task_t));
     if (!task) {
@@ -137,6 +141,7 @@ static void task_discard_unqueued(task_t* task, uint32_t code_page,
     }
 }
 
+/* Appends one task to the circular ready queue. */
 static void task_enqueue(task_t* task) {
     if (!ready_queue_head) {
         ready_queue_head = task;
@@ -181,6 +186,7 @@ static void task_build_initial_frame(task_t* task, uint32_t entry,
     task->esp = (uint32_t)stack;
 }
 
+/* Initializes tasking state and seeds the first user-visible process IDs. */
 void tasking_install(void) {
     task_t* bootstrap = (task_t*)kmalloc(sizeof(task_t));
     if (!bootstrap) {
@@ -197,6 +203,7 @@ void tasking_install(void) {
     ready_queue_tail = bootstrap;
 }
 
+/* Creates a ring-0 task whose kernel entry exits automatically after returning. */
 task_t* task_create_kernel(void (*entry_point)(void)) {
     if (!ready_queue_head || !entry_point) {
         return 0;
@@ -213,6 +220,7 @@ task_t* task_create_kernel(void (*entry_point)(void)) {
     return task;
 }
 
+/* Creates a ring-3 ELF task with isolated page tables and fixed code/stack mappings. */
 task_t* task_create_user(const void* code, size_t code_size, uint32_t pid) {
     if (!ready_queue_head || !code || !code_size || code_size > PAGE_SIZE) {
         return 0;
@@ -593,6 +601,7 @@ int task_keyboard_is_down(uint16_t key) {
     return (current_task->key_state[key >> 3] & (1U << (key & 7))) != 0;
 }
 
+/* Looks up a zombie exit status in the bounded per-parent exit history. */
 static int task_exit_history_find(int pid, int parent_pid, int* status) {
     for (uint32_t i = 0; i < TASK_EXIT_HISTORY_SIZE; i++) {
         if (exit_history[i].pid == pid &&
@@ -606,6 +615,7 @@ static int task_exit_history_find(int pid, int parent_pid, int* status) {
     return 0;
 }
 
+/* Marks the current process zombie, records its status, and reaps owned resources. */
 void task_process_exit(int status) {
     if (!current_task || current_task->pid == 0) {
         return;
@@ -821,6 +831,7 @@ static void reap_elf_task(task_t* task) {
     } while (previous != ready_queue_head);
 }
 
+/* Round-robin scheduler: advances to the next runnable task and updates kernel stack ESP0. */
 void task_switch(void) {
     if (!current_task || !current_task->next) {
         return;
@@ -877,6 +888,7 @@ void task_start(void) {
     hal_cpu_halt();
 }
 
+/* Requests a scheduler pass while preserving the rest of interrupt context. */
 void task_yield(void) {
     asm volatile("int $0x81" : : : "memory");
 }

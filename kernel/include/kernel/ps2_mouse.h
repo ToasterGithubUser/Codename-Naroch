@@ -3,6 +3,8 @@
 
 #include <stdint.h>
 
+/* PS/2 mouse state, polling, and initialization. */
+/* Current pointer position, button bitset, and packet count. */
 typedef struct {
     uint16_t x;
     uint16_t y;

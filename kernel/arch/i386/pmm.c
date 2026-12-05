@@ -1,6 +1,8 @@
 #include <kernel/pmm.h>
 #include <string.h>
 
+/* 4 KiB physical-frame bitmap allocator, reserving the low and bitmap-covered memory. */
+
 // Глобальные переменные без static для синхронизации с Shell
 uint32_t* pmm_bitmap = 0;
 uint32_t  pmm_max_blocks = 0;
@@ -20,6 +22,7 @@ static inline int bitmap_test(uint32_t bit) {
     return (pmm_bitmap[bit / 32] & (1U << (bit % 32))) ? 1 : 0;
 }
 
+/* Scans each bitmap word for a zero bit, starting after the kernel/bitmap reserve. */
 static int bitmap_first_free(void) {
     uint32_t num_words = pmm_max_blocks / 32;
     uint32_t first_word = pmm_first_allocatable_block / 32;
@@ -38,6 +41,7 @@ static int bitmap_first_free(void) {
     return -1;
 }
 
+/* Marks every frame occupied initially and places the bitmap before usable memory. */
 void pmm_init(uint32_t mem_size, uint32_t bitmap_address) {
     pmm_max_blocks = mem_size / PMM_BLOCK_SIZE;
     pmm_bitmap = (uint32_t*)bitmap_address;
@@ -57,6 +61,7 @@ void pmm_init(uint32_t mem_size, uint32_t bitmap_address) {
     }
 }
 
+/* Marks a usable physical region allocated so later allocation cannot enter it. */
 void pmm_init_region(uint32_t base, size_t size) {
     uint32_t align = base / PMM_BLOCK_SIZE;
     uint32_t blocks = size / PMM_BLOCK_SIZE;
@@ -74,6 +79,7 @@ void pmm_init_region(uint32_t base, size_t size) {
     }
 }
 
+/* Marks an initially reserved region free, intended for known-safe RAM ranges. */
 void pmm_deinit_region(uint32_t base, size_t size) {
     uint32_t align = base / PMM_BLOCK_SIZE;
     uint32_t blocks = size / PMM_BLOCK_SIZE;
@@ -91,6 +97,7 @@ void pmm_deinit_region(uint32_t base, size_t size) {
     }
 }
 
+/* Finds and reserves one 4 KiB frame, returning its physical address. */
 void* pmm_alloc_block(void) {
     int frame = bitmap_first_free();
     if (frame == -1) {
@@ -104,6 +111,7 @@ void* pmm_alloc_block(void) {
     return (void*)addr;
 }
 
+/* Releases one frame unless it is below the first allocatable frame. */
 void pmm_free_block(void* p) {
     uint32_t addr = (uint32_t)p;
     if (addr / PMM_BLOCK_SIZE < pmm_first_allocatable_block) {

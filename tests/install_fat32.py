@@ -13,6 +13,7 @@ def fail(message):
 
 
 def install(image_path, source_path, destination_name):
+    """Install or replace a 8.3 root entry, supporting MBR-backed FAT32."""
     name, separator, extension = destination_name.upper().partition(".")
     if (not name or len(name) > 8 or not separator or
             not extension or len(extension) > 3 or
@@ -60,6 +61,7 @@ def install(image_path, source_path, destination_name):
         max_clusters = (total_sectors - data_sector) // sectors_per_cluster + 2
 
         def read_cluster(cluster):
+            """Read one cluster relative to the FAT32 partition start."""
             sector = data_sector + (cluster - 2) * sectors_per_cluster
             image.seek((volume_start + sector) * SECTOR_SIZE)
             return image.read(cluster_bytes)
@@ -76,6 +78,7 @@ def install(image_path, source_path, destination_name):
             fail("truncated FAT")
 
         def fat_get(cluster):
+            """Mask reserved FAT32 high nibble values from a cluster entry."""
             return struct.unpack_from("<I", fat, cluster * 4)[0] & 0x0FFFFFFF
 
         def fat_set(cluster, value):
@@ -84,6 +87,7 @@ def install(image_path, source_path, destination_name):
                              (prior & 0xF0000000) | (value & 0x0FFFFFFF))
 
         def release_chain(cluster):
+            """Release an existing file chain before replacing its directory entry."""
             visited = set()
             while 2 <= cluster < max_clusters and cluster not in visited:
                 visited.add(cluster)

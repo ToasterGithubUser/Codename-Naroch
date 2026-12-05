@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 
+/* Multiboot 1 structures describing boot memory and framebuffer information. */
 struct multiboot_mmap_entry {
     uint32_t size;
     uint64_t addr;

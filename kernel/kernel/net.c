@@ -4,6 +4,7 @@
 #include <kernel/timer.h>
 #include <string.h>
 
+/* Small polling IPv4/ARP/UDP stack layered over the e1000 Ethernet driver. */
 #define NET_IP_ADDRESS 0x0A00020FU
 #define NET_SUBNET_MASK 0xFFFFFF00U
 #define NET_GATEWAY 0x0A000202U
@@ -29,6 +30,7 @@ static uint32_t received_frames;
 static uint32_t dropped_udp_packets;
 static int initialized;
 
+/* Ethernet and IP wire-format integers are big-endian. */
 static uint16_t read_be16(const uint8_t* data) {
     return (uint16_t)(((uint16_t)data[0] << 8) | data[1]);
 }
@@ -52,6 +54,7 @@ static void write_be32(uint8_t* data, uint32_t value) {
 
 static uint32_t checksum_add(uint32_t sum, const uint8_t* data,
                              uint32_t length) {
+    /* Add network-order words and pad an odd final byte on the right. */
     while (length >= 2) {
         sum += read_be16(data);
         data += 2;
@@ -64,6 +67,7 @@ static uint32_t checksum_add(uint32_t sum, const uint8_t* data,
 }
 
 static uint16_t checksum_finish(uint32_t sum) {
+    /* Fold carries into the low word before taking the Internet checksum. */
     while (sum >> 16) {
         sum = (sum & 0xFFFF) + (sum >> 16);
     }
@@ -76,6 +80,7 @@ static uint16_t ipv4_checksum(const uint8_t* header, uint32_t length) {
 
 static uint32_t udp_checksum_sum(uint32_t source_ip, uint32_t destination_ip,
                                  const uint8_t* udp, uint16_t length) {
+    /* UDP checksum covers its IPv4 pseudo-header and the UDP datagram. */
     uint8_t pseudo_header[12];
     write_be32(pseudo_header, source_ip);
     write_be32(pseudo_header + 4, destination_ip);
@@ -87,6 +92,7 @@ static uint32_t udp_checksum_sum(uint32_t source_ip, uint32_t destination_ip,
 }
 
 int net_parse_ipv4(const char* text, uint32_t* address) {
+    /* Accept exactly four decimal octets and reject overflow or trailing text. */
     if (!text || !address) {
         return 0;
     }
@@ -119,6 +125,7 @@ int net_parse_ipv4(const char* text, uint32_t* address) {
 }
 
 void net_init(void) {
+    /* Reset protocol queues/caches before bringing up the Ethernet controller. */
     memset(arp_cache, 0, sizeof(arp_cache));
     memset(udp_queue, 0, sizeof(udp_queue));
     arp_next_entry = 0;
@@ -163,6 +170,7 @@ uint32_t net_udp_dropped_count(void) {
 }
 
 static void arp_cache_insert(uint32_t ip, const uint8_t* mac) {
+    /* Refresh an existing mapping or replace entries in round-robin order. */
     if (!ip || !mac || (mac[0] & 1)) {
         return;
     }
@@ -180,6 +188,7 @@ static void arp_cache_insert(uint32_t ip, const uint8_t* mac) {
 }
 
 static const uint8_t* arp_cache_find(uint32_t ip) {
+    /* Return a cached unicast hardware address for the requested IPv4 peer. */
     for (uint32_t i = 0; i < NET_ARP_CACHE_SIZE; i++) {
         if (arp_cache[i].valid && arp_cache[i].ip == ip) {
             return arp_cache[i].mac;
@@ -190,6 +199,7 @@ static const uint8_t* arp_cache_find(uint32_t ip) {
 
 static int send_arp(uint16_t operation, const uint8_t* destination_mac,
                     uint32_t destination_ip) {
+    /* Build an Ethernet/ARP request or reply using the configured local IP. */
     const uint8_t* own_mac = e1000_mac_address();
     if (!own_mac) {
         return 0;
@@ -213,6 +223,7 @@ static int send_arp(uint16_t operation, const uint8_t* destination_mac,
 }
 
 static void process_arp(const uint8_t* frame, uint16_t length) {
+    /* Cache valid peer addresses and answer requests for our own IP. */
     if (length < 42 || read_be16(frame + 14) != 1 ||
         read_be16(frame + 16) != 0x0800 ||
         frame[18] != 6 || frame[19] != 4) {
@@ -233,6 +244,7 @@ static void process_arp(const uint8_t* frame, uint16_t length) {
 
 static int ipv4_header_valid(const uint8_t* header, uint16_t available_length,
                              uint16_t* header_length, uint16_t* total_length) {
+    /* Check IPv4 version, lengths, checksum, and non-fragmented packet shape. */
     if (available_length < 20 || (header[0] >> 4) != 4) {
         return 0;
     }
@@ -253,6 +265,7 @@ static int ipv4_header_valid(const uint8_t* header, uint16_t available_length,
 static void queue_udp(uint32_t source_ip, uint16_t source_port,
                       uint16_t destination_port, const uint8_t* payload,
                       uint16_t length) {
+    /* Copy accepted datagrams into a bounded FIFO for later polling. */
     if (length > NET_UDP_MAX_PAYLOAD ||
         udp_count == NET_UDP_QUEUE_SIZE) {
         dropped_udp_packets++;
@@ -271,6 +284,7 @@ static void queue_udp(uint32_t source_ip, uint16_t source_port,
 }
 
 static void process_ipv4(const uint8_t* frame, uint16_t length) {
+    /* Validate IPv4/UDP framing and retain only supported local datagrams. */
     if (length < 34 || frame[23] != 17) {
         return;
     }
@@ -304,6 +318,7 @@ static void process_ipv4(const uint8_t* frame, uint16_t length) {
 }
 
 void net_poll(void) {
+    /* Drain available Ethernet frames without blocking the idle task. */
     if (!net_is_available()) {
         return;
     }
@@ -327,6 +342,7 @@ void net_poll(void) {
 }
 
 static int arp_resolve(uint32_t ip, uint8_t* mac) {
+    /* Resolve a next-hop MAC by sending ARP and polling for a bounded time. */
     const uint8_t* cached = arp_cache_find(ip);
     if (cached) {
         memcpy(mac, cached, 6);
@@ -354,6 +370,7 @@ static int arp_resolve(uint32_t ip, uint8_t* mac) {
 
 int net_udp_send(uint32_t destination_ip, uint16_t destination_port,
                  const void* payload, uint16_t length) {
+    /* Build an IPv4/UDP frame, resolve its next hop, and transmit via e1000. */
     if (!net_is_available() || !destination_ip || !destination_port ||
         (length && !payload) || length > NET_UDP_MAX_PAYLOAD) {
         return 0;
@@ -398,6 +415,7 @@ int net_udp_send(uint32_t destination_ip, uint16_t destination_port,
 }
 
 int net_udp_receive(net_udp_packet_t* packet) {
+    /* Remove the oldest queued datagram and report its source and payload. */
     if (!packet || !udp_count) {
         return 0;
     }

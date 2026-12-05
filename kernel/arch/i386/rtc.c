@@ -1,6 +1,8 @@
 #include <kernel/io.h>
 #include <kernel/rtc.h>
 
+/* CMOS RTC reader that rejects inconsistent clock updates and normalizes formats. */
+
 #define CMOS_INDEX 0x70
 #define CMOS_DATA 0x71
 #define CMOS_SECONDS 0x00
@@ -26,11 +28,13 @@ typedef struct {
     uint8_t status_b;
 } rtc_snapshot_t;
 
+/* Reads one CMOS/RTC register through the indexed I/O ports. */
 static uint8_t cmos_read(uint8_t reg) {
     outb(CMOS_INDEX, reg & 0x7F);
     return inb(CMOS_DATA);
 }
 
+/* Takes matching before/after snapshots to avoid reading across an RTC update. */
 static int cmos_read_snapshot(rtc_snapshot_t* snapshot) {
     for (uint32_t attempt = 0; attempt < RTC_READ_ATTEMPTS; attempt++) {
         if (cmos_read(CMOS_STATUS_A) & CMOS_UPDATE_IN_PROGRESS) {
@@ -80,6 +84,7 @@ static uint8_t from_bcd(uint8_t value) {
     return (uint8_t)((value & 0x0F) + ((value >> 4) * 10));
 }
 
+/* Converts the CMOS snapshot to BCD, handles 12-hour mode, and validates fields. */
 int rtc_read_time(rtc_time_t* time) {
     if (!time) {
         return 0;

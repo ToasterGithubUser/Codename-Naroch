@@ -6,7 +6,9 @@
 #include <stdint.h>
 #include <string.h>
 
+/* Filesystem facade: routes normalized paths to the mounted FAT backend. */
 typedef struct vfs_backend {
+    /* Function table keeps callers independent of the concrete filesystem. */
     void (*list)(void);
     void (*chdir)(const char* path);
     void (*mkdir)(const char* path);
@@ -22,6 +24,7 @@ typedef struct vfs_backend {
 } vfs_backend_t;
 
 typedef struct vfs_open_path {
+    /* Shared paths let the kernel prevent removal while a file is in use. */
     struct vfs_open_path* next;
     uint32_t references;
     char path[];
@@ -45,6 +48,7 @@ static const vfs_backend_t* root_backend;
 static vfs_open_path_t* open_paths;
 
 static uint32_t lock_vfs(void) {
+    /* Protect VFS bookkeeping by preserving and disabling local interrupts. */
     return hal_irq_save();
 }
 
@@ -53,6 +57,7 @@ static void unlock_vfs(uint32_t flags) {
 }
 
 void vfs_init(void) {
+    /* Select FAT only if its device and volume were mounted successfully. */
     root_backend = fat16_is_mounted() ? &fat16_backend : 0;
     open_paths = 0;
 }
@@ -62,6 +67,7 @@ int vfs_is_mounted(void) {
 }
 
 int vfs_format_fat16(void) {
+    /* Refuse destructive reformatting while files are tracked as open. */
     if (open_paths) {
         return 0;
     }
@@ -71,6 +77,7 @@ int vfs_format_fat16(void) {
 }
 
 int vfs_format_fat32(void) {
+    /* Keep FAT32 formatting behind the same open-file safety check. */
     if (open_paths) {
         return 0;
     }
@@ -85,6 +92,7 @@ int vfs_install_fat32(const void* kernel, size_t kernel_size,
                       const void* desktop, size_t desktop_size,
                       const void* terminal, size_t terminal_size,
                       const void* client, size_t client_size) {
+    /* Install the system image only when no file handles are active. */
     if (open_paths) {
         return 0;
     }
@@ -102,6 +110,7 @@ int vfs_install_fat32(const void* kernel, size_t kernel_size,
 }
 
 int vfs_resolve_path(const char* path, char* resolved, size_t capacity) {
+    /* Canonicalize relative paths, separators, and dot components in-place. */
     if (!root_backend || !path || !*path || !resolved || capacity < 2 ||
         capacity > VFS_PATH_MAX + 1) {
         return 0;
@@ -188,6 +197,7 @@ int vfs_resolve_path(const char* path, char* resolved, size_t capacity) {
 }
 
 const char* vfs_getcwd(void) {
+    /* A missing mount behaves like an empty root rather than stale FAT state. */
     return root_backend ? fat16_get_cwd() : "/";
 }
 
@@ -233,6 +243,7 @@ void vfs_write_text(const char* path, const char* data) {
 }
 
 int vfs_read_file(const char* path, void** contents, size_t* size) {
+    /* Resolve the path before passing it to the mounted backend. */
     char resolved[VFS_PATH_MAX + 1];
     return root_backend &&
         vfs_resolve_path(path, resolved, sizeof(resolved)) &&
@@ -255,6 +266,7 @@ int vfs_write_file(const char* path, const void* contents, size_t size) {
 }
 
 static vfs_open_path_t* find_open_path(const char* path) {
+    /* Open-file tracking uses normalized paths for reliable comparisons. */
     for (vfs_open_path_t* current = open_paths; current;
          current = current->next) {
         const char* left = current->path;
@@ -280,6 +292,7 @@ static vfs_open_path_t* find_open_path(const char* path) {
 }
 
 int vfs_track_open(const char* path) {
+    /* Add or increment a path reference so destructive operations can refuse it. */
     char resolved[VFS_PATH_MAX + 1];
     if (!root_backend ||
         !vfs_resolve_path(path, resolved, sizeof(resolved))) {
@@ -313,6 +326,7 @@ int vfs_track_open(const char* path) {
 }
 
 void vfs_track_close(const char* path) {
+    /* Decrement the matching reference and free its record when it reaches zero. */
     char resolved[VFS_PATH_MAX + 1];
     if (!path || !vfs_resolve_path(path, resolved, sizeof(resolved))) {
         return;
@@ -332,6 +346,7 @@ void vfs_track_close(const char* path) {
 }
 
 int vfs_unlink(const char* path) {
+    /* Do not unlink a file while any process still has its path open. */
     char resolved[VFS_PATH_MAX + 1];
     if (!root_backend ||
         !vfs_resolve_path(path, resolved, sizeof(resolved))) {
@@ -345,6 +360,7 @@ int vfs_unlink(const char* path) {
 }
 
 int vfs_rmdir(const char* path) {
+    /* Delegate directory removal only after path resolution and mount checks. */
     char resolved[VFS_PATH_MAX + 1];
     if (!root_backend ||
         !vfs_resolve_path(path, resolved, sizeof(resolved))) {

@@ -1,8 +1,11 @@
 #include <kernel/heap.h>
 #include <stdio.h>
 
+/* First-fit kernel heap: contiguous blocks carry in-band headers for allocation/free. */
+
 static heap_header_t* heap_start = 0;
 
+/* Initializes the heap span as one large free block aligned to 4 bytes. */
 void kheap_install(uint32_t start_address, uint32_t end_address) {
     // Выравниваем начальный адрес по границе 4 байт для x86
     start_address = (start_address + 3) & ~3;
@@ -13,6 +16,7 @@ void kheap_install(uint32_t start_address, uint32_t end_address) {
     heap_start->next = 0;
 }
 
+/* Allocates an aligned block by splitting the first sufficiently large free block. */
 void* kmalloc(size_t size) {
     if (size == 0) return 0;
     
@@ -48,6 +52,7 @@ void* kmalloc(size_t size) {
     return 0; // Куча переполнена
 }
 
+/* Frees a payload by converting it to a header and coalescing adjacent free blocks. */
 void kfree(void* ptr) {
     if (!ptr) return;
 

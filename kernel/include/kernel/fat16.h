@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <stddef.h>
 
+/* FAT16/FAT32 on-disk structures and direct primary-ATA filesystem API. */
 // BIOS Parameter Block для FAT16 (строго упакованный, 512 байт)
 struct fat16_bpb {
     uint8_t  jmp[3];

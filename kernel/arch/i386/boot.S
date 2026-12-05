@@ -1,4 +1,4 @@
-# Declare constants for the multiboot header.
+# Multiboot 1 header constants: the loader discovers the kernel by this signature.
 .set ALIGN,    1<<0             # align loaded modules on page boundaries
 .set MEMINFO,  1<<1             # provide memory map
 .set VIDEO,    1<<2             # request a graphics framebuffer
@@ -22,14 +22,14 @@
 .long 0
 .long 0
 
-# Reserve a stack for the initial thread.
+# The loader starts at this 16 KiB stack before any C runtime exists.
 .section .bss
 .align 16
 stack_bottom:
 .skip 16384 # 16 KiB
 stack_top:
 
-# The kernel entry point.
+# Initial entry point; preserve the loader arguments, run constructors, then enter C.
 .section .text
 .global _start
 .type _start, @function

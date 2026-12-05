@@ -1,4 +1,5 @@
 .section .init
+# Prologue paired with crtbegin.o/crtend.o and crtn.S for C++ constructor startup.
 .global _init
 .type _init, @function
 _init:

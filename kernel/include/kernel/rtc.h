@@ -3,6 +3,8 @@
 
 #include <stdint.h>
 
+/* CMOS real-time clock date/time API. */
+/* Calendar fields returned by rtc_read_time. */
 typedef struct {
     uint16_t year;
     uint8_t month;

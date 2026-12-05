@@ -2,7 +2,9 @@
 #define _KERNEL_SYSCALL_H
 
 #include <stdint.h>
+#include "build_no.h" 
 
+/* Numeric ABI shared by the kernel's interrupt handler and user libc stubs. */
 enum {
     SYSCALL_WRITE = 1,
     SYSCALL_EXIT = 2,
@@ -37,6 +39,7 @@ enum {
     SYSCALL_MAX_IO = 256
 };
 
+/* Open flags understood by the kernel's file-descriptor implementation. */
 enum {
     SYSCALL_O_RDONLY = 0,
     SYSCALL_O_WRONLY = 1,
@@ -47,6 +50,7 @@ enum {
     SYSCALL_O_APPEND = 0x400
 };
 
+/* Seek origins and fixed upper bounds for the process-spawn argument ABI. */
 enum {
     SYSCALL_SEEK_SET = 0,
     SYSCALL_SEEK_CUR = 1,
@@ -55,8 +59,13 @@ enum {
     SYSCALL_SPAWN_MAX_ARG_LENGTH = 256
 };
 
+/* Route console input and key transitions to the foreground user process. */
 int syscall_console_input(char character);
 int syscall_keyboard_event(uint16_t key, int pressed, char character);
+/* Change the process that receives console input; zero selects the shell. */
 void syscall_set_foreground_pid(int pid);
+static inline int syscall_return_build_num(void) {
+    return KERNEL_BUILD_NUMBER;
+}
 
 #endif

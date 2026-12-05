@@ -3,6 +3,8 @@
 
 #include <stdint.h>
 
+/* VGA 4-bit text-mode color and packed character/attribute helpers. */
+
 enum vga_color {
 	VGA_COLOR_BLACK = 0,
 	VGA_COLOR_BLUE = 1,

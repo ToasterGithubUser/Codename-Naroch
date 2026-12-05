@@ -5,6 +5,8 @@
 #include <kernel/pmm.h>
 #include <string.h>
 
+/* Minimal PCI e1000 Ethernet backend using static descriptor rings and DMA buffers. */
+
 #define E1000_MMIO_BASE 0x3F100000U
 #define E1000_MMIO_SIZE 0x20000U
 #define E1000_RING_SIZE 8
@@ -77,6 +79,7 @@ static volatile uint32_t* e1000_register(uint32_t offset) {
     return (volatile uint32_t*)((volatile uint8_t*)registers + offset);
 }
 
+/* Releases receive/transmit rings and packet buffers allocated below the DMA limit. */
 static void e1000_free_dma(void) {
     for (uint32_t i = 0; i < E1000_RING_SIZE; i++) {
         if (rx_buffers[i]) {
@@ -107,6 +110,7 @@ static void* e1000_allocate_dma_page(void) {
     return page;
 }
 
+/* Reads three EEPROM words and reconstructs the 48-bit station address. */
 static int e1000_read_mac_from_eeprom(void) {
     uint16_t words[3];
     for (uint32_t i = 0; i < 3; i++) {
@@ -140,6 +144,7 @@ static int e1000_valid_mac(void) {
     return any && all_ones != 0xFF && !(mac_address[0] & 1);
 }
 
+/* Finds the e1000 PCI device, maps MMIO, builds rings, resets, and enables DMA. */
 int e1000_init(void) {
     available = 0;
     registers = 0;
@@ -269,6 +274,7 @@ const uint8_t* e1000_mac_address(void) {
     return available ? mac_address : 0;
 }
 
+/* Copies a frame into the next transmit descriptor and waits for controller completion. */
 int e1000_send(const void* frame, uint16_t length) {
     if (!available || !frame || !length ||
         length > E1000_BUFFER_SIZE || length < 14) {
@@ -308,6 +314,7 @@ int e1000_send(const void* frame, uint16_t length) {
     return 0;
 }
 
+/* Copies the next completed receive descriptor if a frame is available. */
 int e1000_receive(void* frame, uint16_t capacity) {
     if (!available || !frame || !capacity) {
         return 0;

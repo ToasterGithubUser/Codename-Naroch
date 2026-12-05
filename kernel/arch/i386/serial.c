@@ -1,6 +1,8 @@
 #include <kernel/io.h>
 #include <kernel/serial.h>
 
+/* COM1 polled UART backend with loopback probing and CR/LF translation. */
+
 #define SERIAL_COM1 0x3F8
 #define SERIAL_DATA (SERIAL_COM1 + 0)
 #define SERIAL_INTERRUPT_ENABLE (SERIAL_COM1 + 1)
@@ -12,6 +14,7 @@
 
 static int serial_available;
 
+/* Configures COM1 for 115200 baud/8-N-1 and verifies it using loopback. */
 void serial_init(void) {
     serial_available = 0;
 
@@ -33,10 +36,12 @@ void serial_init(void) {
     serial_available = 1;
 }
 
+/* Reports whether initialization passed the loopback probe. */
 int serial_is_available(void) {
     return serial_available;
 }
 
+/* Waits for the UART transmit-holding register to become empty. */
 static int serial_wait_transmit(void) {
     for (uint32_t wait = 0; wait < SERIAL_WAIT_LIMIT; wait++) {
         if (inb(SERIAL_LINE_STATUS) & 0x20) {

@@ -4,6 +4,8 @@
 #include <kernel/syscall.h>
 #include <kernel/io.h>
 
+/* Set-1 PS/2 keyboard decoder; delivers press/release events and shell hotkeys. */
+
 // Карта скан-кодов для стандартной американской раскладки (US Layout Set 1)
 // Превращает индекс скан-кода в символ ASCII
 static const char kbdus[128] = {
@@ -18,6 +20,7 @@ static int left_shift;
 static int right_shift;
 static int extended_scancode;
 
+/* Applies US shifted-letter and punctuation substitutions. */
 static char shifted_character(char c) {
     if (c >= 'a' && c <= 'z') {
         return c - ('a' - 'A');
@@ -49,6 +52,7 @@ static char shifted_character(char c) {
     }
 }
 
+/* Decodes IRQ input, tracks modifiers, and routes keys to user or shell consumers. */
 void keyboard_handler(void) {
     uint8_t scancode = inb(0x60);
 

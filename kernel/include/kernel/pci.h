@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 
+/* PCI configuration enumeration and direct configuration-space access. */
 #define PCI_MAX_DEVICES 256
 
 typedef struct {

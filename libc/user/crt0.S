@@ -5,6 +5,7 @@
 .extern exit
 .extern __libc_init_array
 
+# Stack setup, argc/argv construction, and process exit for i386 userspace.
 _start:
     xorl %ebp, %ebp
     movl %esp, %ebp

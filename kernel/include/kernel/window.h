@@ -4,9 +4,11 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* Kernel window-manager API for creating, presenting, and polling GUI windows. */
 #define WINDOW_TITLE_LENGTH 32
 #define WINDOW_EVENT_CAPACITY 16
 
+/* Pixel dimensions and NUL-terminated title supplied when creating a window. */
 typedef struct {
     int32_t x;
     int32_t y;
@@ -15,6 +17,7 @@ typedef struct {
     char title[WINDOW_TITLE_LENGTH];
 } window_create_request_t;
 
+/* Event kinds for mouse, close, and focus notifications. */
 typedef enum {
     WINDOW_EVENT_MOUSE_MOVE = 1,
     WINDOW_EVENT_MOUSE_BUTTON = 2,
@@ -23,6 +26,7 @@ typedef enum {
     WINDOW_EVENT_FOCUS_OUT = 5
 } window_event_type_t;
 
+/* Queued window event; dropped counts events discarded due to queue pressure. */
 typedef struct {
     uint32_t type;
     uint32_t window_id;

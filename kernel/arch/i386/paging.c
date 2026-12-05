@@ -7,6 +7,10 @@
 #include <stdio.h>
 #include <stddef.h>
 
+/*
+ * i386 paging implementation. The kernel remains in a low identity-mapped
+ * region, while each process gets private user mappings above 1 GiB.
+ */
 #define PAGE_SIZE 4096U
 #define USER_VIRTUAL_BASE 0x40000000U
 #define USER_DIRECTORY_INDEX (USER_VIRTUAL_BASE >> 22)
@@ -16,6 +20,7 @@ static uint32_t* page_directory = 0;
 static uint32_t* kernel_page_directory = 0;
 
 void paging_install(void) {
+    /* Identity-map the first 32 MiB for boot-time kernel and DMA access. */
      page_directory = (uint32_t*)pmm_alloc_block();
     kernel_page_directory = page_directory;
     
@@ -51,11 +56,13 @@ void paging_install(void) {
 
 int paging_map_user_page(uint32_t virtual_address, uint32_t physical_address,
                          int writable) {
+    /* Convenience wrapper for mapping into the currently active address space. */
     return paging_map_user_page_in(page_directory, virtual_address,
                                    physical_address, writable);
 }
 
 uint32_t* paging_create_address_space(void) {
+    /* Copy supervisor mappings, but leave the user virtual range empty. */
     if (!page_directory) {
         return 0;
     }
@@ -77,6 +84,7 @@ uint32_t* paging_create_address_space(void) {
 }
 
 void paging_destroy_address_space(uint32_t* address_space) {
+    /* Free user pages and page tables while retaining shared kernel mappings. */
     if (!address_space || address_space == page_directory) {
         return;
     }
@@ -102,6 +110,7 @@ uint32_t* paging_current_address_space(void) {
 
 uint32_t paging_user_page_physical_in(uint32_t* address_space,
                                       uint32_t virtual_address) {
+    /* Translate a mapped user virtual address to its physical page base. */
     if (!address_space || virtual_address < USER_VIRTUAL_BASE) {
         return 0;
     }
@@ -123,6 +132,7 @@ int paging_map_user_page_in(uint32_t* address_space,
                             uint32_t virtual_address,
                             uint32_t physical_address,
                             int writable) {
+    /* Create page-table entries with user permissions and invalidate stale TLB data. */
     if (!address_space ||
         (virtual_address & (PAGE_SIZE - 1)) != 0 ||
         (physical_address & (PAGE_SIZE - 1)) != 0 ||
@@ -165,6 +175,7 @@ int paging_map_user_page_in(uint32_t* address_space,
 }
 
 void paging_activate_address_space(uint32_t* address_space) {
+    /* Switch the active page directory by loading CR3. */
     if (!address_space) {
         return;
     }
@@ -174,6 +185,9 @@ void paging_activate_address_space(uint32_t* address_space) {
 }
 
 int paging_user_range_valid(uint32_t address, uint32_t length) {
+    /* Check every page touched by a range before a kernel read from user memory. */
+    if (address < USER_VIRTUAL_BASE) return 0;
+
     if (!page_directory || !length || address + length < address) {
         return 0;
     }
@@ -203,6 +217,9 @@ int paging_user_range_valid(uint32_t address, uint32_t length) {
 }
 
 int paging_user_range_writable(uint32_t address, uint32_t length) {
+    /* Validate user access and write permission for every page in the range. */
+    if (address < USER_VIRTUAL_BASE) return 0;
+
     if (!page_directory || !length || address + length < address) {
         return 0;
     }
@@ -233,6 +250,7 @@ int paging_user_range_writable(uint32_t address, uint32_t length) {
 
 int paging_unmap_user_page_in(uint32_t* address_space,
                               uint32_t virtual_address) {
+    /* Remove a user mapping and return its physical page to the allocator. */
     if (!address_space || (virtual_address & (PAGE_SIZE - 1)) ||
         virtual_address < USER_VIRTUAL_BASE) {
         return 0;
@@ -262,6 +280,7 @@ int paging_unmap_user_page_in(uint32_t* address_space,
 
 int paging_copy_to_user_in(uint32_t* address_space, uint32_t destination,
                            const void* source, uint32_t length) {
+    /* Copy page by page through physical addresses, independent of active CR3. */
     if (!address_space || (!source && length) ||
         destination + length < destination) {
         return 0;
@@ -302,6 +321,7 @@ int paging_copy_to_user_in(uint32_t* address_space, uint32_t destination,
 
 int paging_map_kernel_mmio(uint32_t virtual_address,
                            uint32_t physical_address, uint32_t length) {
+    /* Map device registers uncached in the shared kernel address space. */
     if (!kernel_page_directory || !length ||
         (virtual_address & (PAGE_SIZE - 1)) !=
             (physical_address & (PAGE_SIZE - 1)) ||
@@ -356,6 +376,7 @@ int paging_map_kernel_mmio(uint32_t virtual_address,
 
 static int paging_map_kernel_ram_page(uint32_t virtual_address,
                                       uint32_t physical_address) {
+    /* Add one cacheable kernel-RAM mapping for dynamically allocated pages. */
     uint32_t directory_index = virtual_address >> 22;
     uint32_t table_index = (virtual_address >> 12) & 0x3FF;
     uint32_t* page_table;
@@ -385,6 +406,7 @@ static int paging_map_kernel_ram_page(uint32_t virtual_address,
 }
 
 static void paging_unmap_kernel_ram_page(uint32_t virtual_address) {
+    /* Remove one dynamic kernel mapping before releasing its physical page. */
     uint32_t directory_index = virtual_address >> 22;
     uint32_t table_index = (virtual_address >> 12) & 0x3FF;
     if (!(kernel_page_directory[directory_index] & 1)) {
@@ -402,6 +424,7 @@ static void paging_unmap_kernel_ram_page(uint32_t virtual_address) {
 }
 
 void* paging_alloc_kernel_pages(uint32_t virtual_address, uint32_t length) {
+    /* Allocate physical pages and map the requested kernel virtual interval. */
     if (!kernel_page_directory || page_directory != kernel_page_directory ||
         !length || (virtual_address & (PAGE_SIZE - 1))) {
         return 0;
@@ -439,6 +462,7 @@ void* paging_alloc_kernel_pages(uint32_t virtual_address, uint32_t length) {
 // Обработчик вынесен в отдельную функцию. 
 // Замените `registers_t`, если в вашем idt.h структура называется иначе.
 void page_fault_handler(regs_t* r) {
+    /* Report the faulting address and registers, then stop on fatal faults. */
     uint32_t faulting_address;
     asm volatile("mov %%cr2, %0" : "=r" (faulting_address));
 

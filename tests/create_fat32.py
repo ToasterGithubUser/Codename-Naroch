@@ -14,6 +14,7 @@ def fail(message):
 
 
 def create(path):
+    """Write a small, boot-sector-valid FAT32 fixture with partition 2048."""
     total_sectors = IMAGE_MIB * 1024 * 1024 // SECTOR_SIZE
     partition_sectors = total_sectors - PARTITION_START
     reserved_sectors = 32

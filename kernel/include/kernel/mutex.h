@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 
+/* Small interrupt-context-capable spin mutex used by kernel subsystems. */
 // Структура мьютекса ядра
 typedef struct {
     volatile uint32_t lock; // 0 — свободен, 1 — занят

@@ -1,4 +1,5 @@
 #!/bin/sh
+# Translate GNU toolchain triples to the matching QEMU executable architecture.
 if echo "$1" | grep -Eq 'i[[:digit:]]86-'; then
   echo i386
 else

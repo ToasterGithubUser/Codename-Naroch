@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 
+/* Wall-clock timeval representation and gettimeofday API. */
 struct timeval {
     int32_t tv_sec;
     int32_t tv_usec;

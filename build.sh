@@ -2,6 +2,7 @@
 set -e
 . ./config.sh
 
+# Rebuild the kernel and install its bootable payload and desktop applications.
 # --- АВТОМАТИЧЕСКИЙ СЧЕТЧИК СБОРКИ ---
 BUILD_FILE=".build_number"
 

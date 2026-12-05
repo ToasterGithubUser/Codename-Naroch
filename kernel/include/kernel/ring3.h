@@ -3,6 +3,8 @@
 
 #include <stdint.h>
 
+/* Shared Ring 3 test status exposed to the kernel and test process. */
+/* States reported by the Ring 3 test handshake. */
 enum {
     RING3_TEST_IDLE,
     RING3_TEST_RUNNING,

@@ -2,6 +2,7 @@
 set -e
 . ./build.sh
 
+# Assemble a GRUB ISO containing kernel framebuffer variants and boot applications.
 mkdir -p isodir
 mkdir -p isodir/boot
 mkdir -p isodir/boot/grub
@@ -16,6 +17,7 @@ import pathlib
 import struct
 import sys
 
+# Patch the kernel's in-place Multiboot header for each display-menu variant.
 source = pathlib.Path(sys.argv[1]).read_bytes()
 boot_dir = pathlib.Path(sys.argv[2])
 header = source.find(b"\x02\xb0\xad\x1b", 0, 8192)

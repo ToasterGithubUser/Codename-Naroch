@@ -21,6 +21,7 @@ SECTIONS
 
 	.usertext BLOCK(4K) : ALIGN(4K)
 	{
+		/* These bounds let paging expose the embedded probe as user executable code. */
 		__usertext_start = .;
 		KEEP(*(.usertext))
 		__usertext_end = .;
@@ -45,6 +46,7 @@ SECTIONS
 		*(.bss)
 	}
 
+	/* The current ring-3 probe is mapped into a single 4 KiB user page. */
 	ASSERT(SIZEOF(.usertext) <= 4K, "user-mode demo code exceeds one page")
 
 	/* The compiler may produce other sections, put them in the proper place in

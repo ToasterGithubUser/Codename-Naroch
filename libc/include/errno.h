@@ -1,6 +1,7 @@
 #ifndef _ERRNO_H
 #define _ERRNO_H 1
 
+/* Process-local errno variable and the libc errno constants. */
 #ifdef __cplusplus
 extern "C" {
 #endif

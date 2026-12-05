@@ -6,6 +6,11 @@
 #include <stdio.h>
 #include <string.h>
 
+/*
+ * FAT16/FAT32 volume layer over the selected ATA-compatible sector backend.
+ * It handles partition discovery, cluster allocation, short and VFAT names,
+ * file I/O, formatting, and the installer workflow.
+ */
 #define FAT16_PARTITION_TYPE_CHS 0x04
 #define FAT16_PARTITION_TYPE_LBA 0x06
 #define FAT16_PARTITION_TYPE_LBA_EXT 0x0E
@@ -46,6 +51,7 @@ typedef struct {
 } fat16_lfn_state_t;
 
 typedef struct __attribute__((packed)) {
+    /* MBR partition entry; sector offsets are relative to the whole disk. */
     uint8_t boot_indicator;
     uint8_t start_chs[3];
     uint8_t partition_type;
@@ -121,6 +127,7 @@ static int filename_equal(const char* a, const char* b) {
 }
 
 static uint32_t entry_first_cluster(const fat16_dir_entry_t* entry) {
+    /* FAT32 uses the high cluster word; FAT16 uses only the low word. */
     return fat32_volume
         ? (((uint32_t)entry->first_cluster_high << 16) |
            entry->first_cluster_low) & 0x0FFFFFFF
@@ -143,6 +150,7 @@ static uint32_t fat_entry_end_marker(void) {
 }
 
 static int volume_read_sector(uint32_t sector, uint8_t* buffer) {
+    /* Translate a volume-relative sector while checking partition bounds. */
     if (sector >= volume_sector_count ||
         sector >= partition_sector_count ||
         partition_start_lba > UINT32_MAX - sector) {
@@ -152,6 +160,7 @@ static int volume_read_sector(uint32_t sector, uint8_t* buffer) {
 }
 
 static int volume_write_sector(uint32_t sector, const uint8_t* buffer) {
+    /* Keep filesystem writes inside the mounted partition. */
     if (sector >= volume_sector_count ||
         sector >= partition_sector_count ||
         partition_start_lba > UINT32_MAX - sector) {
@@ -200,6 +209,7 @@ static int update_partition_type(uint32_t start_lba, int fat32,
 
 static int try_mount(uint32_t start_lba, uint32_t sector_count,
                      const uint8_t* boot_sector) {
+    /* Validate the BPB and derive the FAT, root, and data region boundaries. */
     fat16_bpb_t candidate;
     memcpy(&candidate, boot_sector, sizeof(candidate));
 
@@ -288,6 +298,7 @@ static int try_mount(uint32_t start_lba, uint32_t sector_count,
 }
 
 void fat16_init(void) {
+    /* Probe the selected block device, then mount a supported MBR partition. */
     uint8_t sector[ATA_SECTOR_SIZE];
     uint32_t sector_count = 0;
 
@@ -297,7 +308,7 @@ void fat16_init(void) {
     volume_sector_count = 0;
     fat_sector_count = 0;
     if (!ata_init(&sector_count)) {
-        printf("FAT: No supported AHCI or ATA PIO disk was found.\n");
+        printf("FAT: No supported AHCI, ATA PIO, or UHCI USB disk was found.\n");
         return;
     }
     disk_sector_count = sector_count;
@@ -345,6 +356,7 @@ void fat16_init(void) {
     printf("FAT: No valid FAT16 or FAT32 volume found.\n");
 }
 
+/* Choose FAT parameters that satisfy the cluster-count rules for each format. */
 static int fat_format_layout(int fat32, uint32_t available_sectors,
                              uint32_t* volume_sectors,
                              uint8_t* sectors_per_cluster,
@@ -408,6 +420,29 @@ static int fat_format_layout(int fat32, uint32_t available_sectors,
     return 0;
 }
 
+static void fat_format_progress(const char* fs_name, uint32_t completed,
+                                uint32_t total, uint32_t* last_percent) {
+    if (!total) {
+        return;
+    }
+
+    uint32_t percent = completed >= total
+        ? 100
+        : (uint32_t)(((uint64_t)completed * 100) / total);
+    if (percent == *last_percent && completed != total) {
+        return;
+    }
+
+    uint32_t filled = percent / 5;
+    printf("\r%s: [", fs_name);
+    for (uint32_t i = 0; i < 20; i++) {
+        printf(i < filled ? "=" : " ");
+    }
+    printf("] %u%%", percent);
+    *last_percent = percent;
+}
+
+/* Write a fresh FAT volume and, when needed, replace the disk partition table. */
 static int fat_format(int fat32) {
     const char* fs_name = fat32 ? "FAT32" : "FAT16";
     if (!disk_sector_count) {
@@ -468,9 +503,19 @@ static int fat_format(int fat32) {
     mounted = 0;
     fat32_volume = fat32;
     uint8_t sector[ATA_SECTOR_SIZE];
+    uint32_t root_sectors = fat32 ? cluster_sectors : FAT16_FORMAT_ROOT_SECTORS;
+    uint64_t progress_total =
+        (uint64_t)FAT16_FORMAT_FAT_COUNT * fat_sectors + root_sectors;
+    uint32_t progress_completed = 0;
+    uint32_t last_percent = UINT32_MAX;
+    if (progress_total > UINT32_MAX) {
+        progress_total = UINT32_MAX;
+    }
+
+    fat_format_progress(fs_name, 0, (uint32_t)progress_total, &last_percent);
+    memset(sector, 0, sizeof(sector));
     for (uint32_t fat = 0; fat < FAT16_FORMAT_FAT_COUNT; fat++) {
         for (uint32_t index = 0; index < fat_sectors; index++) {
-            memset(sector, 0, sizeof(sector));
             if (!index) {
                 if (fat32) {
                     uint32_t reserved_entries[3] = {
@@ -487,24 +532,33 @@ static int fat_format(int fat32) {
             uint32_t lba = start + reserved_sectors +
                 fat * fat_sectors + index;
             if (!ata_write_sector(lba, sector)) {
-                printf("%s: Failed to initialize FAT at sector %u.\n",
+                printf("\n%s: Failed to initialize FAT at sector %u.\n",
                        fs_name, lba);
                 return 0;
+            }
+            progress_completed++;
+            fat_format_progress(fs_name, progress_completed,
+                                (uint32_t)progress_total, &last_percent);
+            if (!index) {
+                memset(sector, 0, sizeof(sector));
             }
         }
     }
 
     uint32_t root_start = start + reserved_sectors +
         FAT16_FORMAT_FAT_COUNT * fat_sectors;
-    uint32_t root_sectors = fat32 ? cluster_sectors : FAT16_FORMAT_ROOT_SECTORS;
+    memset(sector, 0, sizeof(sector));
     for (uint32_t index = 0; index < root_sectors; index++) {
-        memset(sector, 0, sizeof(sector));
         if (!ata_write_sector(root_start + index, sector)) {
-            printf("%s: Failed to clear root directory at sector %u.\n",
+            printf("\n%s: Failed to clear root directory at sector %u.\n",
                    fs_name, root_start + index);
             return 0;
         }
+        progress_completed++;
+        fat_format_progress(fs_name, progress_completed,
+                            (uint32_t)progress_total, &last_percent);
     }
+    printf("\n");
 
     memset(sector, 0, sizeof(sector));
     if (fat32) {
@@ -571,11 +625,6 @@ static int fat_format(int fat32) {
             printf("%s: Failed to write the partition table.\n", fs_name);
             return 0;
         }
-        if (!ata_read_sector(start, sector)) {
-            printf("%s: Could not reread the formatted boot sector.\n",
-                   fs_name);
-            return 0;
-        }
     }
     if (!create_partition &&
         !update_partition_type(start, fat32, total_sectors)) {
@@ -604,6 +653,7 @@ int fat32_format(void) {
     return fat_format(1);
 }
 
+/* Format the target and populate its bootloader files and bundled applications. */
 int fat32_install_system(const void* kernel, size_t kernel_size,
                          const void* grub_boot, size_t grub_boot_size,
                          const void* grub_core, size_t grub_core_size,
@@ -739,6 +789,7 @@ static void format_name(const fat16_dir_entry_t* entry, char* out) {
     out[p] = '\0';
 }
 
+/* Enforce the VFAT character and length restrictions before writing entries. */
 static int valid_long_filename(const char* filename, size_t* length) {
     size_t size = 0;
     if (!filename || !*filename) {
@@ -1056,6 +1107,7 @@ static int read_root_entry(uint32_t index, fat16_dir_entry_t* entry,
     return 1;
 }
 
+/* Read one FAT16/FAT32 allocation-table entry for a data cluster. */
 static int read_fat_entry(uint32_t cluster, uint32_t* value,
                           uint8_t* sector_buffer) {
     uint32_t entry_size = fat32_volume ? sizeof(uint32_t) : sizeof(uint16_t);
@@ -1077,6 +1129,7 @@ static int read_fat_entry(uint32_t cluster, uint32_t* value,
     return 1;
 }
 
+/* Update an allocation-table entry, preserving reserved FAT32 flag bits. */
 static int write_fat_entry(uint32_t cluster, uint32_t value,
                            uint8_t* sector_buffer) {
     uint32_t entry_size = fat32_volume ? sizeof(uint32_t) : sizeof(uint16_t);
@@ -1193,6 +1246,7 @@ static int write_directory_entry(uint32_t directory_cluster, uint32_t index,
     return volume_write_sector(sector, sector_buffer);
 }
 
+/* Find a free cluster, mark it end-of-chain, and zero its contents. */
 static int allocate_directory_cluster(uint32_t* allocated,
                                       uint8_t* sector_buffer) {
     for (uint32_t candidate = 2; candidate <= max_cluster; candidate++) {
@@ -1223,6 +1277,7 @@ static int allocate_directory_cluster(uint32_t* allocated,
     return 0;
 }
 
+/* Link a newly allocated cluster onto a directory whose entries are full. */
 static int extend_directory(uint32_t directory_cluster,
                             uint8_t* sector_buffer) {
     uint32_t tail = directory_cluster ? directory_cluster : root_cluster;
@@ -1263,6 +1318,7 @@ static int release_clusters(const uint32_t* clusters, uint32_t count,
     return success;
 }
 
+/* Free each cluster in a file/directory chain while preserving the next link. */
 static int release_cluster_chain(uint32_t cluster, uint8_t* sector_buffer) {
     uint32_t traversed = 0;
     while (cluster >= 2 && cluster <= max_cluster &&
@@ -1331,6 +1387,7 @@ static int find_file(uint32_t directory_cluster, const char* filename,
     return 0;
 }
 
+/* Walk path components from root/current directory and return the final entry. */
 static int find_path_entry(const char* path, fat16_dir_entry_t* found,
                            uint32_t* parent_cluster, uint32_t* found_index,
                            uint8_t* sector_buffer) {
@@ -1413,6 +1470,7 @@ static int find_path_entry(const char* path, fat16_dir_entry_t* found,
     }
 }
 
+/* Resolve all but the final path component for create/delete operations. */
 static int resolve_parent_directory(const char* path,
                                     uint32_t* parent_cluster,
                                     const char** leaf,
@@ -1472,6 +1530,7 @@ const char* fat16_get_cwd(void) {
     return current_directory_path;
 }
 
+/* Change the per-filesystem current directory, handling dot and parent paths. */
 void fat16_cd(const char* path) {
     uint8_t sector_buffer[ATA_SECTOR_SIZE];
     uint32_t clusters[FAT16_MAX_DIRECTORY_DEPTH + 1];
@@ -1566,6 +1625,7 @@ void fat16_cd(const char* path) {
     memcpy(current_directory_path, new_path, strlen(new_path) + 1);
 }
 
+/* Create a directory entry and initialize its dot entries and cluster chain. */
 void fat16_mkdir(const char* name) {
     uint8_t sector_buffer[ATA_SECTOR_SIZE];
     fat16_dir_entry_t entry;
@@ -1811,6 +1871,7 @@ void fat16_touch(const char* filename) {
     printf("File %s created successfully.\n", filename);
 }
 
+/* Replace or create a file by allocating clusters and writing its data chain. */
 int fat16_write_file(const char* filename, const void* contents, size_t size) {
     uint8_t sector_buffer[ATA_SECTOR_SIZE];
     fat16_dir_entry_t entry;
@@ -2010,6 +2071,7 @@ static int delete_directory_entries(uint32_t parent_cluster,
                                  sector_buffer);
 }
 
+/* Remove a file's directory entries and release all clusters it owns. */
 int fat16_unlink(const char* path) {
     uint8_t sector_buffer[ATA_SECTOR_SIZE];
     fat16_dir_entry_t entry;
@@ -2036,6 +2098,7 @@ int fat16_unlink(const char* path) {
         release_cluster_chain(first_cluster, sector_buffer);
 }
 
+/* Remove an empty directory, refusing root/current or non-empty directories. */
 int fat16_rmdir(const char* path) {
     uint8_t sector_buffer[ATA_SECTOR_SIZE];
     fat16_dir_entry_t entry;
@@ -2281,6 +2344,7 @@ int fat16_stat(const char* path, uint32_t* size, uint8_t* attributes,
     return 1;
 }
 
+/* Allocate a contiguous result buffer and read the complete file into it. */
 int fat16_load_file(const char* path, void** contents, size_t* size) {
     uint8_t sector_buffer[ATA_SECTOR_SIZE];
     fat16_dir_entry_t entry;

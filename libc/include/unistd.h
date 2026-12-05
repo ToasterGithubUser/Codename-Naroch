@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include <sys/types.h>
 
+/* POSIX-like descriptor, process, and program-break API subset. */
 #define SEEK_SET 0
 #define SEEK_CUR 1
 #define SEEK_END 2

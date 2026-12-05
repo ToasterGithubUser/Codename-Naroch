@@ -11,6 +11,7 @@
 #include <unistd.h>
 #include <window.h>
 
+/* Fixed syscall numbers and C wrappers for Naroch kernel services. */
 #define USER_SYSCALL_WRITE 1
 #define USER_SYSCALL_EXIT 2
 #define USER_SYSCALL_READ 3
@@ -45,6 +46,7 @@
 
 int errno;
 
+/* Invoke a syscall with up to three register arguments. */
 static int invoke_syscall(uint32_t number, uint32_t first,
                           uint32_t second, uint32_t third) {
     int result;
@@ -55,6 +57,7 @@ static int invoke_syscall(uint32_t number, uint32_t first,
     return result;
 }
 
+/* The rectangle variant also passes one pointer in esi. */
 static int invoke_syscall_four(uint32_t number, uint32_t first,
                                uint32_t second, uint32_t third,
                                uint32_t fourth) {
@@ -67,6 +70,7 @@ static int invoke_syscall_four(uint32_t number, uint32_t first,
     return result;
 }
 
+/* Negative syscall results become errno and a -1 C return value. */
 static int syscall_result(int result) {
     if (result < 0) {
         errno = result == -1 ? EIO : -result;
@@ -75,6 +79,7 @@ static int syscall_result(int result) {
     return result;
 }
 
+/* Fetch the 8x16 font; the kernel requires exactly 4096 bytes. */
 int framebuffer_get_font(uint8_t* font, size_t length) {
     if (!font || length != 256U * 16U) {
         errno = EINVAL;
@@ -84,6 +89,7 @@ int framebuffer_get_font(uint8_t* font, size_t length) {
         USER_SYSCALL_VIDEO_FONT, (uint32_t)font, 0, 0));
 }
 
+/* Create a titled window and copy its title into the kernel request. */
 int window_create(const char* title, int32_t x, int32_t y,
                   uint32_t width, uint32_t height, uint32_t* window_id) {
     if (!title || !window_id) {
@@ -168,6 +174,7 @@ int window_shell_execute(const char* command) {
         USER_SYSCALL_SHELL_EXECUTE, (uint32_t)command, 0, 0));
 }
 
+/* Read up to count bytes in chunks limited by the kernel I/O ABI. */
 ssize_t read(int file_descriptor, void* buffer, size_t count) {
     if (!count) {
         return 0;
@@ -199,6 +206,7 @@ ssize_t read(int file_descriptor, void* buffer, size_t count) {
     return (ssize_t)written;
 }
 
+/* Write in bounded chunks and return partial counts when a write stops early. */
 ssize_t write(int file_descriptor, const void* buffer, size_t count) {
     if (!count) {
         return 0;
@@ -388,6 +396,7 @@ pid_t getpid(void) {
     return syscall_result(invoke_syscall(USER_SYSCALL_GETPID, 0, 0, 0));
 }
 
+/* Query or move the program break, with overflow and kernel error checks. */
 void* sbrk(intptr_t increment) {
     int current = invoke_syscall(USER_SYSCALL_BRK, 0, 0, 0);
     if (current < 0) {
@@ -412,6 +421,7 @@ void* sbrk(intptr_t increment) {
     return (void*)(uintptr_t)current;
 }
 
+/* Halt only after attempting the kernel exit; never return to userspace. */
 __attribute__((__noreturn__))
 void _exit(int status) {
     (void)invoke_syscall(USER_SYSCALL_EXIT, (uint32_t)status, 0, 0);
@@ -420,6 +430,7 @@ void _exit(int status) {
     }
 }
 
+/* Run library and C++ terminators before requesting process exit. */
 __attribute__((__noreturn__))
 void exit(int status) {
     extern void __libc_fini_array(void);

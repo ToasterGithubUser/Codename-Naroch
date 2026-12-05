@@ -6,6 +6,8 @@
 #include <kernel/window.h>
 #include <string.h>
 
+/* In-memory window manager: surface allocation, compositing, focus, input, and drag state. */
+
 #define WINDOW_LIMIT 8
 #define WINDOW_MAX_SURFACE_BYTES (1024U * 1024U)
 #define WINDOW_TOTAL_SURFACE_BYTES (3U * 1024U * 1024U)
@@ -63,6 +65,7 @@ static uint32_t pixel_bytes(void) {
     return video_bpp() / 8;
 }
 
+/* Finds an owned window by its per-process public identifier. */
 static managed_window_t* window_by_id(int owner_pid, uint32_t id) {
     for (uint32_t i = 0; i < WINDOW_LIMIT; i++) {
         if (windows[i].used && windows[i].owner_pid == owner_pid &&
@@ -129,6 +132,7 @@ static void enqueue_event(managed_window_t* window, window_event_type_t type,
     window->event_count++;
 }
 
+/* Restores framebuffer pixels that were hidden beneath the software mouse cursor. */
 static void erase_cursor(void) {
     if (!cursor_background_valid) {
         return;
@@ -141,6 +145,7 @@ static void erase_cursor(void) {
     cursor_background_valid = 0;
 }
 
+/* Draws the software cursor and caches the pixels it replaced for later erase. */
 static void draw_cursor(uint32_t x, uint32_t y) {
     static const uint8_t outline[12] = {
         0x80, 0xC0, 0xE0, 0xF0, 0xF8, 0xFC,
@@ -181,6 +186,7 @@ static void draw_cursor(uint32_t x, uint32_t y) {
     }
 }
 
+/* Composites one window surface, frame, title bar, and dock onto the scene. */
 static void draw_window(managed_window_t* window) {
     uint32_t x = (uint32_t)window->x;
     uint32_t y = (uint32_t)window->y;
@@ -224,6 +230,7 @@ static void draw_window(managed_window_t* window) {
     }
 }
 
+/* Redraws desktop, windows, focus state, and mouse cursor in stack order. */
 static void render_scene(void) {
     if (!video_is_framebuffer()) {
         return;
@@ -427,6 +434,7 @@ static void focus_window(uint32_t slot) {
     windows[slot].order = next_order++;
 }
 
+/* Initializes window slots and terminal capture state; the desktop is handled by callers. */
 void window_manager_init(void) {
     memset(windows, 0, sizeof(windows));
     next_window_id = 1;
@@ -515,6 +523,7 @@ int window_manager_create(int owner_pid, const window_create_request_t* request,
     return 1;
 }
 
+/* Removes one process-owned window and redraws affected screen content. */
 int window_manager_destroy(int owner_pid, uint32_t window_id) {
     managed_window_t* window = window_by_id(owner_pid, window_id);
     if (!window) {
@@ -649,6 +658,7 @@ int window_manager_present_rect(int owner_pid, uint32_t window_id,
     return 1;
 }
 
+/* Copies one queued window event to ring-3 and advances its sequence accounting. */
 int window_manager_poll_event(int owner_pid, uint32_t user_event) {
     if (!paging_user_range_writable(user_event, sizeof(window_event_t))) {
         return -1;
@@ -698,6 +708,7 @@ int window_manager_has_window(int owner_pid) {
     return 0;
 }
 
+/* Removes all resources owned by an exiting process and redirects terminal output if needed. */
 void window_manager_process_exit(int owner_pid) {
     for (uint32_t i = 0; i < WINDOW_LIMIT; i++) {
         if (windows[i].used && windows[i].owner_pid == owner_pid) {

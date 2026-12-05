@@ -24,6 +24,8 @@
 #include <kernel/serial.h>
 #include <kernel/installer.h>
 
+/* Interrupt dispatch and syscall compatibility layer for kernel and ring-3 user processes. */
+
 idt_entry_t idt_entries[256]; 
 idt_ptr_t   idt_ptr;
 extern char user_probe_fault[];
@@ -100,6 +102,7 @@ static int foreground_pid;
 static int foreground_video_active;
 static int keyboard_focus_pid;
 
+/* Converts VFS metadata into the kernel-independent POSIX-style stat layout. */
 static int build_user_stat(const char* path, user_stat_t* result) {
     uint32_t size;
     uint32_t inode;
@@ -121,6 +124,7 @@ static int build_user_stat(const char* path, user_stat_t* result) {
     return 1;
 }
 
+/* Computes Unix-style seconds from the CMOS RTC snapshot and leap-year calendar. */
 static int32_t realtime_seconds(void) {
     rtc_time_t time;
     if (!rtc_read_time(&time) || time.year < 1970) {
@@ -250,6 +254,7 @@ static user_file_t* user_file_for(int descriptor) {
     return file->owner_pid == current_task->pid ? file : 0;
 }
 
+/* Flushes a dirty descriptor and releases its in-memory contents. */
 static int close_user_file(user_file_t* file) {
     int success = 1;
     if (file->dirty &&
@@ -272,6 +277,7 @@ static void close_task_files(int pid) {
     }
 }
 
+/* Resolves a ring-3 path and creates or opens a bounded in-kernel file descriptor. */
 static int open_user_file(uint32_t user_path, uint32_t flags) {
     char path[USER_FILE_NAME_MAX];
     if (!copy_user_string(user_path, path, sizeof(path))) {
@@ -398,6 +404,7 @@ static int write_user_file(user_file_t* file, const uint8_t* source,
     return (int)count;
 }
 
+/* Applies SET/CUR/END seek semantics to a ring-3 file descriptor. */
 static int seek_user_file(user_file_t* file, int32_t offset, int whence) {
     if (!file) {
         return -(int)USER_EBADF;
@@ -479,6 +486,7 @@ static int spawn_user_process(uint32_t user_path, uint32_t user_argv,
     return created ? process_id : -(int)USER_ENOEXEC;
 }
 
+/* Raises or lowers the process heap by mapping or reclaiming 4 KiB pages. */
 static int set_user_heap_break(uint32_t requested) {
     if (!current_task || !current_task->heap_start) {
         return -(int)USER_ENOMEM;
@@ -558,6 +566,7 @@ static void idt_set_gate(uint8_t num, uint32_t base, uint16_t sel, uint8_t flags
 }
 
 // Перепрограммирование PIC, чтобы сдвинуть IRQ с 0..7 на 32..39
+/* Remaps PIC vectors away from CPU exceptions and masks all inputs initially. */
 static void pic_remap(void) {
     outb(0x20, 0x11);
     outb(0xA0, 0x11);
@@ -571,6 +580,7 @@ static void pic_remap(void) {
     outb(0xA1, 0xFF); // ATA PIO is polled; no slave IRQ handlers are installed.
 }
 
+/* Loads 256 interrupt gates, remaps PIC IRQs, and enables the timer and keyboard. */
 void idt_install(void) {
     idt_ptr.limit = (sizeof(idt_entry_t) * 256) - 1;
     idt_ptr.base  = (uint32_t)&idt_entries;
@@ -615,6 +625,7 @@ static const char *exception_messages[] = {
     "Coprocessor Fault", "Alignment Check", "Machine Check", "Reserved"
 };
 // Главный распределитель прерываний на Си, вызываемый из interrupt.S
+/* Dispatches exceptions, IRQs, syscalls, and yield vectors to kernel services. */
 void irq_handler(regs_t *r) {
     if (current_task &&
         (r->int_no == 32 || r->int_no == 128 || r->int_no == 129 ||

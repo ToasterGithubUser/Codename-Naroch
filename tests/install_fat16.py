@@ -10,6 +10,7 @@ def fail(message):
 
 
 def install(image_path, source_path, destination_name):
+    """Install or replace one 8.3 root entry and its cluster chain."""
     if os.path.basename(destination_name) != destination_name:
         fail("destination must be a root-level 8.3 filename")
     name, separator, extension = destination_name.upper().partition(".")

@@ -7,6 +7,7 @@
 #define HEAP_ALIGNMENT 16U
 #define HEAP_CHUNK_SIZE 4096U
 
+/* Heap blocks store metadata in-band before an aligned payload region. */
 typedef union heap_block heap_block_t;
 union heap_block {
     struct {
@@ -20,10 +21,12 @@ union heap_block {
 static heap_block_t* heap_head;
 static heap_block_t* heap_tail;
 
+/* Round allocation sizes up to the heap's alignment. */
 static size_t align_size(size_t size) {
     return (size + HEAP_ALIGNMENT - 1) & ~(HEAP_ALIGNMENT - 1);
 }
 
+/* Grow the break and link a new usable block to the heap. */
 static heap_block_t* extend_heap(size_t size) {
     size_t payload_size = size > HEAP_CHUNK_SIZE ? size : HEAP_CHUNK_SIZE;
     if (payload_size > SIZE_MAX - sizeof(heap_block_t) -
@@ -47,6 +50,7 @@ static heap_block_t* extend_heap(size_t size) {
     return block;
 }
 
+/* Split a sufficiently large block; the remainder is left free. */
 static void split_block(heap_block_t* block, size_t size) {
     if (block->info.size < size + sizeof(heap_block_t) + HEAP_ALIGNMENT) {
         return;
@@ -63,6 +67,7 @@ static void split_block(heap_block_t* block, size_t size) {
     }
 }
 
+/* First-fit allocator with 16-byte aligned payloads. */
 void* malloc(size_t size) {
     if (!size) {
         size = 1;
@@ -89,6 +94,7 @@ void* malloc(size_t size) {
     return block + 1;
 }
 
+/* Ignore invalid and double frees, then merge adjacent free blocks. */
 void free(void* pointer) {
     if (!pointer) {
         return;
@@ -122,6 +128,7 @@ void free(void* pointer) {
     }
 }
 
+/* Allocate and zero a count-by-size product, rejecting overflow. */
 void* calloc(size_t count, size_t size) {
     if (size && count > SIZE_MAX / size) {
         return 0;
@@ -134,6 +141,7 @@ void* calloc(size_t count, size_t size) {
     return memory;
 }
 
+/* Shrink in place; larger requests copy into a newly allocated block. */
 void* realloc(void* pointer, size_t size) {
     if (!pointer) {
         return malloc(size);

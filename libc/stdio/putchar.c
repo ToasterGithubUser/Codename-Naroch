@@ -6,6 +6,7 @@
 #include <unistd.h>
 #endif
 
+/* Emit one character to the kernel terminal or process stdout. */
 int putchar(int ic) {
 #if defined(__is_libk)
 	char c = (char) ic;

@@ -1,6 +1,7 @@
 #!/bin/sh
 set -eu
 
+# Install or create a BIOS/MBR disk while refusing unsafe overwrite conditions.
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 cd "$ROOT"
 
@@ -89,6 +90,7 @@ loop_device=
 mount_dir=
 mounted=0
 cleanup() {
+    # Cleanup is best-effort so a failed mount or partition step cannot leak devices.
     if [ "$mounted" -eq 1 ]; then
         umount "$mount_dir" || true
     fi

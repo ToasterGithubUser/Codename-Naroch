@@ -5,6 +5,7 @@ ROOT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 WORKING_DIR=$PWD
 export PATH="$HOME/opt/cross/bin:$PATH"
 
+# Argument parsing preserves caller-relative paths while compilation uses absolute paths.
 usage() {
     echo "Usage: $0 [-o output.elf] [--install[=volume.img]] source.c|source.cpp [source2 ...]" >&2
 }
@@ -96,6 +97,7 @@ fi
 cd "$ROOT_DIR"
 . ./config.sh
 
+# A freestanding C or C++ image uses the libc sysroot and the user linker script.
 if ! command -v "${HOST}-gcc" >/dev/null 2>&1; then
     echo "Cross compiler ${HOST}-gcc not found. Add it to PATH or install it under \$HOME/opt/cross/bin." >&2
     exit 1
@@ -115,6 +117,7 @@ fi
 
 temporary_directory=$(mktemp -d "${TMPDIR:-/tmp}/naroch-elf.XXXXXX")
 cleanup() {
+    # Object files are process-local because the same ELF source can use C or C++.
     find "$temporary_directory" -maxdepth 1 -type f -delete
     rmdir "$temporary_directory"
 }

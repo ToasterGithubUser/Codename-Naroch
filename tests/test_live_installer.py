@@ -14,6 +14,7 @@ def fail(message, log=""):
 
 
 def wait_for(predicate, timeout, description):
+    """Poll a VM-visible condition until it succeeds or its deadline expires."""
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         value = predicate()
@@ -24,6 +25,7 @@ def wait_for(predicate, timeout, description):
 
 
 def main():
+    """Boot the ISO, install to a blank disk, reboot, and verify startup persistence."""
     root = pathlib.Path(__file__).resolve().parents[1]
     target_arch = subprocess.check_output(
         [str(root / "target-triplet-to-arch.sh"),
@@ -53,6 +55,7 @@ def main():
         )
         try:
             def connect_monitor():
+                # Monitor readiness precedes the guest shell appearing on serial.
                 try:
                     monitor = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
                     monitor.connect(str(monitor_path))
@@ -64,6 +67,7 @@ def main():
             monitor.settimeout(4)
 
             def read_monitor_prompt():
+                """Drain QEMU monitor output only as far as its prompt."""
                 response = bytearray()
                 while b"(qemu) " not in response:
                     chunk = monitor.recv(4096)
@@ -81,6 +85,7 @@ def main():
             read_monitor_prompt()
 
             def serial_text():
+                """Read the guest console even before its log file has been created."""
                 if not serial_log.exists():
                     return ""
                 return serial_log.read_text(encoding="utf-8", errors="replace")
@@ -89,6 +94,7 @@ def main():
                      "installer shell")
 
             def send_command(command):
+                """Type through sendkey because the serial console is not stdin."""
                 for character in command:
                     key = {
                         " ": "spc", "/": "slash", ".": "dot",
@@ -128,6 +134,7 @@ def main():
         )
         try:
             def disk_log():
+                """Return the currently accumulated output from the installed disk boot."""
                 if not boot_log.exists():
                     return ""
                 return boot_log.read_text(encoding="utf-8", errors="replace")
@@ -143,6 +150,7 @@ def main():
                      disk_log())
 
             def connect_boot_monitor():
+                # Separate monitor socket prevents mixing disk and installer VM state.
                 try:
                     monitor = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
                     monitor.connect(str(boot_monitor_path))
@@ -155,6 +163,7 @@ def main():
             boot_monitor.settimeout(4)
 
             def read_boot_monitor_prompt():
+                """Consume boot-monitor output until the prompt is ready for sendkey."""
                 response = bytearray()
                 while b"(qemu) " not in response:
                     chunk = boot_monitor.recv(4096)
@@ -191,6 +200,7 @@ def main():
         )
         try:
             def shell_text():
+                """Read the next boot log used to verify startup.cfg persistence."""
                 if not shell_log.exists():
                     return ""
                 return shell_log.read_text(encoding="utf-8", errors="replace")

@@ -3,6 +3,7 @@
 
 #include <sys/cdefs.h>
 
+/* Small formatted output and character/string output API. */
 #define EOF (-1)
 
 #ifdef __cplusplus

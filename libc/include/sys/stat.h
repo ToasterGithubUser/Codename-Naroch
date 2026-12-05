@@ -3,6 +3,7 @@
 
 #include <sys/types.h>
 
+/* Filesystem metadata and file-type/permission predicates. */
 struct stat {
     dev_t st_dev;
     ino_t st_ino;

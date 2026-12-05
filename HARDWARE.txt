@@ -27,6 +27,20 @@ a graphical pointer or dispatch click events to applications.
 QEMU's standard PC and Q35 machines provide the PS/2 controller. The mouse
 driver is polled and does not require enabling IRQ12.
 
+USB mass storage
+----------------
+
+The kernel can use one directly attached full-speed USB mass-storage device
+when no AHCI or ATA PIO disk is available. The first implementation supports
+UHCI controllers and USB Mass Storage Bulk-Only Transport with SCSI transparent
+command sets and 512-byte sectors. FAT16 and FAT32 volumes are handled by the
+existing filesystem driver.
+
+USB storage is currently a boot-time fallback: an AHCI or ATA PIO disk takes
+precedence, and hubs, hot-plugging, HID devices, OHCI, EHCI, and xHCI are not yet
+supported. A UHCI controller and a directly connected USB storage device must
+be present during initialization.
+
 Display modes
 -------------
 

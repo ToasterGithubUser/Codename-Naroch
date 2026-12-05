@@ -1,6 +1,7 @@
 #ifndef _KERNEL_SHELL_H
 #define _KERNEL_SHELL_H
 
+/* Kernel command-line editing, history, execution, and terminal capture API. */
 // Добавляет символ в буфер командной строки
 void shell_input_char(char c);
 void shell_process_pending(void);

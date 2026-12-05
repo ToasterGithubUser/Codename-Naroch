@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 
+/* GDT and TSS structures and setup for the i386 protected-mode kernel. */
 // Defines a GDT entry. Packed attribute prevents the compiler from optimizing padding.
 struct gdt_entry_struct {
     uint16_t limit_low;           // The lower 16 bits of the limit
@@ -23,6 +24,7 @@ typedef struct gdt_ptr_struct gdt_ptr_t;
 
 // Function to initialize the GDT
 void gdt_install(void);
+/* Set the Ring-0 stack address used by privilege transitions and faults. */
 void gdt_set_kernel_stack(uint32_t stack_top);
 // Структура TSS (Task State Segment) для x86
 struct tss_entry_struct {

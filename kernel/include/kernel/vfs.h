@@ -3,6 +3,7 @@
 
 #include <stddef.h>
 
+/* Kernel virtual filesystem API and FAT-backed mount/format operations. */
 #define VFS_PATH_MAX 255
 
 void vfs_init(void);
@@ -23,6 +24,7 @@ void vfs_mkdir(const char* path);
 void vfs_touch(const char* path);
 void vfs_cat(const char* path);
 void vfs_write_text(const char* path, const char* data);
+/* Read a mounted file and allocate caller-owned contents; caller frees contents. */
 int vfs_read_file(const char* path, void** contents, size_t* size);
 int vfs_stat(const char* path, uint32_t* size, uint8_t* attributes,
              uint32_t* inode);
