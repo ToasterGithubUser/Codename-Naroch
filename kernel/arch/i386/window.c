@@ -12,7 +12,7 @@
 #define WINDOW_MAX_SURFACE_BYTES (1024U * 1024U)
 #define WINDOW_TOTAL_SURFACE_BYTES (3U * 1024U * 1024U)
 #define WINDOW_FRAME 4
-#define WINDOW_TITLEBAR 24
+#define window_titlebar_height(window) 24
 #define WINDOW_TOPBAR 24
 #define WINDOW_DOCK 24
 #define TERMINAL_OUTPUT_CAPACITY 16384
@@ -20,6 +20,7 @@
 typedef struct {
     int used;
     int owner_pid;
+    int no_titlebar;
     uint32_t id;
     uint32_t order;
     int32_t x;
@@ -35,7 +36,9 @@ typedef struct {
     uint8_t event_count;
     uint16_t dropped;
 } managed_window_t;
-
+static inline uint32_t window_titlebar_height(window)_height(const managed_window_t* window) {
+    return window->no_titlebar ? 0 : window_titlebar_height(window);
+}
 static managed_window_t windows[WINDOW_LIMIT];
 static uint32_t next_window_id = 1;
 static uint32_t next_order = 1;
@@ -89,7 +92,7 @@ static int top_window_at(uint32_t x, uint32_t y) {
             continue;
         }
         uint32_t outer_width = window->width + WINDOW_FRAME * 2;
-        uint32_t outer_height = window->height + WINDOW_TITLEBAR +
+        uint32_t outer_height = window->height + window_titlebar_height(window) +
             WINDOW_FRAME * 2;
         if (x >= (uint32_t)window->x && y >= (uint32_t)window->y &&
             x - (uint32_t)window->x < outer_width &&
@@ -191,12 +194,12 @@ static void draw_window(managed_window_t* window) {
     uint32_t x = (uint32_t)window->x;
     uint32_t y = (uint32_t)window->y;
     uint32_t outer_width = window->width + WINDOW_FRAME * 2;
-    uint32_t outer_height = window->height + WINDOW_TITLEBAR +
+    uint32_t outer_height = window->height + window_titlebar_height(window) +
         WINDOW_FRAME * 2;
     int active = &windows[focused_window] == window;
 
     /* Frame as four strips instead of a full fill that gets overpainted. */
-    uint32_t inner_height = WINDOW_TITLEBAR + window->height;
+    uint32_t inner_height = window_titlebar_height(window) + window->height;
     video_fill_rect(x, y, outer_width, WINDOW_FRAME, 0x80);
     video_fill_rect(x, y + WINDOW_FRAME, WINDOW_FRAME, inner_height, 0x80);
     video_fill_rect(x + WINDOW_FRAME + window->width, y + WINDOW_FRAME,
@@ -204,7 +207,7 @@ static void draw_window(managed_window_t* window) {
     video_fill_rect(x, y + WINDOW_FRAME + inner_height, outer_width,
                     WINDOW_FRAME, 0x80);
     video_fill_rect(x + WINDOW_FRAME, y + WINDOW_FRAME, window->width,
-                    WINDOW_TITLEBAR, active ? 0x10 : 0x70);
+                    window_titlebar_height(window), active ? 0x10 : 0x70);
     video_fill_rect(x + WINDOW_FRAME + 2, y + WINDOW_FRAME + 4,
                     14, 14, active ? 0x70 : 0x80);
     video_fill_rect(x + WINDOW_FRAME + 5, y + WINDOW_FRAME + 7,
@@ -219,7 +222,7 @@ static void draw_window(managed_window_t* window) {
     }
 
     uint32_t client_x = x + WINDOW_FRAME;
-    uint32_t client_y = y + WINDOW_FRAME + WINDOW_TITLEBAR;
+    uint32_t client_y = y + WINDOW_FRAME + window_titlebar_height(window);
     if (window->pixels) {
         video_blit_rect(window->pixels, window->surface_size,
                         window->width * pixel_bytes(),
@@ -250,6 +253,7 @@ static void render_scene(void) {
     for (uint32_t i = 0; menu[i] && i < width / 8; i++) {
         video_draw_cell(i, 0, (uint8_t)menu[i], 0x70);
     }
+
     video_fill_rect(0, height - WINDOW_DOCK, width, WINDOW_DOCK, 0x70);
     static const char dock[] = "Naroch Desktop";
     for (uint32_t i = 0; dock[i] && i < width / 8; i++) {
@@ -274,7 +278,7 @@ static int window_intersects_rect(const managed_window_t* window,
     uint32_t window_right = (uint32_t)window->x + window->width +
         WINDOW_FRAME * 2;
     uint32_t window_bottom = (uint32_t)window->y + window->height +
-        WINDOW_TITLEBAR + WINDOW_FRAME * 2;
+        window_titlebar_height(window) + WINDOW_FRAME * 2;
     return (uint32_t)window->x < x + width &&
         window_right > x &&
         (uint32_t)window->y < y + height &&
@@ -363,7 +367,7 @@ static int window_is_topmost(const managed_window_t* window) {
 static void redraw_window_area(const managed_window_t* window) {
     render_damaged_region((uint32_t)window->x, (uint32_t)window->y,
                           window->width + WINDOW_FRAME * 2,
-                          window->height + WINDOW_TITLEBAR + WINDOW_FRAME * 2);
+                          window->height + window_titlebar_height(window) + WINDOW_FRAME * 2);
 }
 
 /*
@@ -375,7 +379,7 @@ static void redraw_window_area(const managed_window_t* window) {
 static void redraw_moved_window(const managed_window_t* window,
                                 int32_t old_x, int32_t old_y) {
     uint32_t width = window->width + WINDOW_FRAME * 2;
-    uint32_t height = window->height + WINDOW_TITLEBAR + WINDOW_FRAME * 2;
+    uint32_t height = window->height + window_titlebar_height(window) + WINDOW_FRAME * 2;
     int32_t dx = window->x - old_x;
     int32_t dy = window->y - old_y;
     uint32_t abs_dx = (uint32_t)(dx < 0 ? -dx : dx);
@@ -492,6 +496,7 @@ int window_manager_create(int owner_pid, const window_create_request_t* request,
     memset(window, 0, sizeof(*window));
     window->used = 1;
     window->owner_pid = owner_pid;
+        window->no_titlebar = (request->flags & WINDOW_FLAG_NO_TITLEBAR) != 0;
     window->id = next_window_id++;
     window->width = request->width;
     window->height = request->height;
@@ -504,7 +509,7 @@ int window_manager_create(int owner_pid, const window_create_request_t* request,
         window->y = WINDOW_TOPBAR + 2;
     }
     uint32_t outer_width = window->width + WINDOW_FRAME * 2;
-    uint32_t outer_height = window->height + WINDOW_TITLEBAR +
+    uint32_t outer_height = window->height + window_titlebar_height(window) +
         WINDOW_FRAME * 2;
     if ((uint32_t)window->x + outer_width > video_width()) {
         window->x = (int32_t)(video_width() - outer_width);
@@ -593,7 +598,7 @@ int window_manager_present(int owner_pid, uint32_t window_id,
         erase_cursor();
         uint32_t client_x = (uint32_t)window->x + WINDOW_FRAME;
         uint32_t client_y = (uint32_t)window->y +
-            WINDOW_FRAME + WINDOW_TITLEBAR;
+            WINDOW_FRAME + window_titlebar_height(window);
         video_fill_rect(client_x, client_y, window->width, window->height,
                         0xF0);
         video_blit_rect(window->pixels, window->surface_size,
@@ -644,7 +649,7 @@ int window_manager_present_rect(int owner_pid, uint32_t window_id,
         erase_cursor();
         uint32_t client_x = (uint32_t)window->x + WINDOW_FRAME + x;
         uint32_t client_y = (uint32_t)window->y +
-            WINDOW_FRAME + WINDOW_TITLEBAR + y;
+            WINDOW_FRAME + window_titlebar_height(window) + y;
         for (uint32_t row = 0; row < height; row++) {
             uint32_t offset = (y + row) * surface_pitch + x_offset;
             video_blit_rect(window->pixels + offset, row_bytes, row_bytes,
@@ -790,7 +795,7 @@ void window_manager_poll_mouse(void) {
             int32_t next_x = (int32_t)state.x - drag_offset_x;
             int32_t next_y = (int32_t)state.y - drag_offset_y;
             uint32_t outer_width = dragged->width + WINDOW_FRAME * 2;
-            uint32_t outer_height = dragged->height + WINDOW_TITLEBAR +
+            uint32_t outer_height = dragged->height + window_titlebar_height(window) +
                 WINDOW_FRAME * 2;
             if (next_x < 0) {
                 next_x = 0;
@@ -826,7 +831,7 @@ void window_manager_poll_mouse(void) {
             focus_window((uint32_t)slot);
             uint32_t local_x = state.x - (uint32_t)window->x;
             uint32_t local_y = state.y - (uint32_t)window->y;
-            if (local_y < WINDOW_TITLEBAR + WINDOW_FRAME) {
+            if (local_y < window_titlebar_height(window) + WINDOW_FRAME) {
                 if (local_x >= WINDOW_FRAME &&
                     local_x < WINDOW_FRAME + 20) {
                     enqueue_event(window, WINDOW_EVENT_CLOSE, 0, 0,
@@ -840,7 +845,7 @@ void window_manager_poll_mouse(void) {
                        local_x < WINDOW_FRAME + window->width) {
                 enqueue_event(window, WINDOW_EVENT_MOUSE_BUTTON,
                     (int32_t)(local_x - WINDOW_FRAME),
-                    (int32_t)(local_y - WINDOW_FRAME - WINDOW_TITLEBAR),
+                    (int32_t)(local_y - WINDOW_FRAME - window_titlebar_height(window)),
                     1, 1, state.buttons);
             }
         }
@@ -858,10 +863,10 @@ void window_manager_poll_mouse(void) {
                 uint32_t local_y = state.y - (uint32_t)window->y;
                 if (local_x >= WINDOW_FRAME &&
                     local_x < WINDOW_FRAME + window->width &&
-                    local_y >= WINDOW_TITLEBAR + WINDOW_FRAME) {
+                    local_y >= window_titlebar_height(window) + WINDOW_FRAME) {
                     enqueue_event(window, WINDOW_EVENT_MOUSE_BUTTON,
                         (int32_t)(local_x - WINDOW_FRAME),
-                        (int32_t)(local_y - WINDOW_FRAME - WINDOW_TITLEBAR),
+                        (int32_t)(local_y - WINDOW_FRAME - window_titlebar_height(window)),
                         1, 0, state.buttons);
                 }
             }
@@ -873,7 +878,7 @@ void window_manager_poll_mouse(void) {
             managed_window_t* window = &windows[slot];
             int32_t local_x = (int32_t)state.x - window->x - WINDOW_FRAME;
             int32_t local_y = (int32_t)state.y - window->y - WINDOW_FRAME -
-                WINDOW_TITLEBAR;
+                window_titlebar_height(window);
             enqueue_event(window, WINDOW_EVENT_MOUSE_MOVE,
                           local_x, local_y, 0, 0, state.buttons);
         }

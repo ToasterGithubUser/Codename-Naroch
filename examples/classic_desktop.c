@@ -32,7 +32,7 @@ static int run_shortcut(ui_desktop_t* desktop, size_t index) {
  */
 int main(void) {
     ui_desktop_t desktop = {0};
-    if (ui_desktop_open(&desktop, "Naroch Desktop", 130, 70, 500, 340) < 0) {
+    if (ui_desktop_open(&desktop, "Naroch Desktop", 130, 70, 500, 340,1) < 0) {
         ui_error_window("Desktop startup failed",
                         "The display or desktop window could not be created.");
         return 1;

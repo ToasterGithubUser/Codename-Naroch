@@ -49,6 +49,7 @@ typedef struct {
     uint32_t previous_click_ms;
     int has_selection;
     int has_previous_click;
+    int title_hide;
 } ui_desktop_t;
 
 typedef enum {
@@ -73,9 +74,23 @@ ui_dialog_result_t ui_error_window(const char* title, const char* message);
  * Open and draw a reusable desktop surface. Adding an icon redraws the desktop;
  * a first click selects it and a second click within 600 ms activates it.
  */
-int ui_desktop_open(ui_desktop_t* desktop, const char* title,
-                    int32_t x, int32_t y,
-                    uint32_t width, uint32_t height);
+int ui_desktop_open_ex(ui_desktop_t* desktop, const char* title,
+                       int32_t x, int32_t y,
+                       uint32_t width, uint32_t height,
+                       int title_hide);
+
+#define _UI_DESKTOP_OPEN_6(desktop, title, x, y, width, height) \
+    ui_desktop_open_ex((desktop), (title), (x), (y), (width), (height), 0)
+
+#define _UI_DESKTOP_OPEN_7(desktop, title, x, y, width, height, title_hide) \
+    ui_desktop_open_ex((desktop), (title), (x), (y), (width), (height), (title_hide))
+
+#define _GET_UI_DESKTOP_OPEN_MACRO(_1, _2, _3, _4, _5, _6, _7, NAME, ...) NAME
+
+#define ui_desktop_open(...) \
+    _GET_UI_DESKTOP_OPEN_MACRO(__VA_ARGS__, _UI_DESKTOP_OPEN_7, _UI_DESKTOP_OPEN_6)(__VA_ARGS__)
+
+
 int ui_desktop_add_shortcut(ui_desktop_t* desktop, const char* label,
                             const char* executable, int32_t x, int32_t y,
                             graphics_color_t color, size_t* shortcut_index);

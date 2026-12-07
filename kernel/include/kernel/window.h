@@ -14,6 +14,7 @@ typedef struct {
     int32_t y;
     uint32_t width;
     uint32_t height;
+    uint32_t flags;
     char title[WINDOW_TITLE_LENGTH];
 } window_create_request_t;
 
