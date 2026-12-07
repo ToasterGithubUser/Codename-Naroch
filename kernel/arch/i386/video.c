@@ -645,14 +645,22 @@ static void video_store_pixel(uint8_t* destination, uint32_t pixel) {
     }
 }
 
-void video_clear(uint8_t color) {
+void video_clear(uint32_t rgb_color) {
     if (!framebuffer) {
         return;
     }
+    uint32_t native_color = pack_rgb(
+        (rgb_color >> 16) & 0xFF,
+        (rgb_color >> 8) & 0xFF,
+        rgb_color & 0xFF
+    );
+    
     fill_rect_raw(video_draw_buffer(), 0, 0, framebuffer_width,
-                  framebuffer_height, color_for_attribute(color, 0));
+                  framebuffer_height, native_color);
     video_mark_damage(0, 0, framebuffer_width, framebuffer_height);
 }
+
+
 
 void video_draw_cell(uint32_t column, uint32_t row, uint8_t character,
                      uint8_t color) {

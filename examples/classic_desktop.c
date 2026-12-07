@@ -31,6 +31,11 @@ static int run_shortcut(ui_desktop_t* desktop, size_t index) {
  * opens on startup to preserve the familiar first-boot workflow.
  */
 int main(void) {
+    struct framebuffer_info info;
+    if (framebuffer_get_info(&info) < 0) {
+        ui_error_window("Oops!","framebuffer_get_info couldnt get video width and height!");
+        return 1;
+    }
     ui_desktop_t desktop = {0};
     if (ui_desktop_open(&desktop, "Naroch Desktop", 130, 70, 500, 340) < 0) {
         ui_error_window("Desktop startup failed",

@@ -62,7 +62,7 @@ uint32_t video_width(void);
 uint32_t video_height(void);
 uint32_t video_bpp(void);
 uint32_t video_pitch(void);
-void video_clear(uint8_t color);
+void video_clear(uint32_t color);
 void video_draw_cell(uint32_t column, uint32_t row, uint8_t character,
                      uint8_t color);
 

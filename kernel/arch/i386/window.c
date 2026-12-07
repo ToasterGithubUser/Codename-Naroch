@@ -241,20 +241,8 @@ static void render_scene(void) {
     uint32_t height = video_height();
     video_clear(0x70);
     cursor_background_valid = 0;
-    for (uint32_t y = WINDOW_TOPBAR; y < height - WINDOW_DOCK; y += 4) {
-        video_fill_rect(0, y, width, 1, 0x80);
-    }
+    
 
-    video_fill_rect(0, 0, width, WINDOW_TOPBAR, 0x70);
-    static const char menu[] = "Naroch   File   Edit   View   Special";
-    for (uint32_t i = 0; menu[i] && i < width / 8; i++) {
-        video_draw_cell(i, 0, (uint8_t)menu[i], 0x70);
-    }
-    video_fill_rect(0, height - WINDOW_DOCK, width, WINDOW_DOCK, 0x70);
-    static const char dock[] = "Naroch Desktop";
-    for (uint32_t i = 0; dock[i] && i < width / 8; i++) {
-        video_draw_cell(i, (height - 16) / 16, (uint8_t)dock[i], 0x70);
-    }
 
     for (uint32_t order = 1; order < next_order; order++) {
         for (uint32_t i = 0; i < WINDOW_LIMIT; i++) {
