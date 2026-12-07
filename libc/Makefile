@@ -62,6 +62,7 @@ BINARIES=libk.a
 USEROBJS=\
 user/syscall.user.o \
 user/window.user.o \
+user/ui.user.o \
 user/graphics.user.o \
 user/runtime.user.o \
 user/cxxabi.user.o \

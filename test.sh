@@ -34,6 +34,7 @@ python3 tests/create_fat32.py "$tmpdir/fat32.img"
     tests/gui_shell_test.c
 ./compile-elf.sh -o "$tmpdir/guichild.elf" \
     tests/gui_shell_child.c
+./compile-elf.sh -o "$tmpdir/uitest.elf" tests/ui_api_test.c
 printf 'not an ELF executable' > "$tmpdir/bad.elf"
 python3 tests/install_fat32.py "$tmpdir/fat32.img" \
     gfxcheck.elf="$tmpdir/gfxcheck.elf" \
@@ -43,6 +44,7 @@ python3 tests/install_fat32.py "$tmpdir/fat32.img" \
     wparent.elf="$tmpdir/wparent.elf" \
     guishell.elf="$tmpdir/guishell.elf" \
     guichild.elf="$tmpdir/guichild.elf" \
+    uitest.elf="$tmpdir/uitest.elf" \
     child.elf="$tmpdir/child.elf" \
     bad.elf="$tmpdir/bad.elf"
 qemu_system="qemu-system-$(./target-triplet-to-arch.sh "$HOST")"
@@ -246,6 +248,13 @@ def run_window_api_test():
                            log_text()[-5000:])
 
     send_key("esc")
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline and \
+            "DESKTOP_SHORTCUTS_READY" not in log_text():
+        time.sleep(0.05)
+    if "DESKTOP_SHORTCUTS_READY" not in log_text():
+        raise RuntimeError("desktop did not remain open after terminal exit")
+    send_key("esc")
     deadline = time.monotonic() + 15
     while time.monotonic() < deadline:
         output = log_text()
@@ -264,6 +273,47 @@ def run_window_api_test():
         time.sleep(0.05)
     if log_text().count("naroch:") <= before:
         raise RuntimeError("classic desktop ELF did not return to the shell")
+
+def run_ui_api_test():
+    before = log_text().count("naroch:")
+    for character in "./uitest.elf":
+        send_key({
+            " ": "spc", ".": "dot", "-": "minus", "/": "slash"
+        }.get(character, character))
+    send_key("ret")
+
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline and \
+            "UI_ERROR_DIALOG_READY" not in log_text():
+        time.sleep(0.05)
+    if "UI_ERROR_DIALOG_READY" not in log_text():
+        raise RuntimeError("public error-dialog API did not open")
+    send_key("ret")
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline and \
+            "UI_ERROR_DIALOG_CLOSED" not in log_text():
+        time.sleep(0.05)
+    if "UI_ERROR_DIALOG_CLOSED" not in log_text():
+        raise RuntimeError("public error-dialog API did not complete")
+
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline and "UI_DESKTOP_READY" not in log_text():
+        time.sleep(0.05)
+    if "UI_DESKTOP_READY" not in log_text():
+        raise RuntimeError("public desktop shortcut API did not complete")
+    send_key("esc")
+
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline and "UI_API_TEST_PASSED" not in log_text():
+        time.sleep(0.05)
+    if "UI_API_TEST_PASSED" not in log_text():
+        raise RuntimeError("UI API test did not close cleanly:\n" +
+                           log_text()[-5000:])
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline and log_text().count("naroch:") <= before:
+        time.sleep(0.05)
+    if log_text().count("naroch:") <= before:
+        raise RuntimeError("UI API test did not return to the shell")
 
 deadline = time.monotonic() + 40
 while time.monotonic() < deadline and "naroch:" not in log_text():
@@ -298,6 +348,7 @@ run_command("install yes")
 run_interactive_graphics_test()
 run_window_api_test()
 run_command("./guishell.elf")
+run_ui_api_test()
 run_command("format fat16")
 run_command("format fat16 yes")
 run_command("ls")
@@ -314,7 +365,7 @@ required = [
     "Available commands:",
     "reboot  - Restart the system",
     "shutdown - Power off (if supported by the machine)",
-    "Architecture: i386 Protected Mode",
+    "Architecture: i386 User Mode (Ring 3)",
     "Storage:",
     "regression-data",
     "Removed file: regression.txt",

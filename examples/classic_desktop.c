@@ -1,101 +1,89 @@
-#include <errno.h>
 #include <graphics.h>
-#include <input.h>
 #include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
 #include <time.h>
 #include <unistd.h>
-#include <window.h>
-#include "../kernel/include/kernel/syscall.h"
+#include <ui.h>
+
+static int show_launch_error(void) {
+    return ui_error_window(
+        "Application could not start",
+        "Naroch could not load that application. Check that its ELF file is "
+        "installed and valid.") == UI_DIALOG_ERROR ? -1 : 0;
+}
+
+static int run_shortcut(ui_desktop_t* desktop, size_t index) {
+    pid_t child = ui_desktop_launch_shortcut(desktop, index);
+    if (child < 0) {
+        return show_launch_error();
+    }
+
+    int status = -1;
+    if (waitpid(child, &status, 0) != child) {
+        show_launch_error();
+        return -1;
+    }
+    return status;
+}
 
 /*
- * Classic Desktop is a compact framebuffer/window demo. It checks display and
- * window API errors, paints a client-owned gradient surface, validates that an
- * invalid presentation is rejected, and then launches the GUI terminal.
+ * Naroch Desktop is a persistent user-space workspace. Shortcuts and dialogs
+ * use the same public UI library available to any application; the terminal
+ * opens on startup to preserve the familiar first-boot workflow.
  */
 int main(void) {
-    /* Reject unsupported pixel formats before calculating surface storage. */
-    struct framebuffer_info display;
-    if (framebuffer_get_info(&display) < 0 ||
-        (display.bpp != 24 && display.bpp != 32)) {
+    ui_desktop_t desktop = {0};
+    if (ui_desktop_open(&desktop, "Naroch Desktop", 130, 70, 500, 340) < 0) {
+        ui_error_window("Desktop startup failed",
+                        "The display or desktop window could not be created.");
         return 1;
     }
 
-    /*
-     * The first create call intentionally uses invalid dimensions to exercise
-     * EINVAL; the second call creates the actual desktop/about window.
-     */
-    uint32_t window_id = 0;
-    if (window_create("bad", 10, 40, 0, 100, &window_id) != -1 ||
-        errno != EINVAL ||
-        window_create("About Naroch", 80, 60, 400, 240,
-                      &window_id) != 0) {
+    size_t terminal_shortcut;
+    size_t client_shortcut;
+    if (ui_desktop_add_shortcut(
+            &desktop, "Terminal", "./terminal.elf", 24, 58,
+            graphics_rgb(44, 104, 180), &terminal_shortcut) < 0 ||
+        ui_desktop_add_shortcut(
+            &desktop, "Window Demo", "./client.elf", 116, 58,
+            graphics_rgb(48, 145, 88), &client_shortcut) < 0) {
+        ui_error_window("Desktop setup failed",
+                        "Naroch could not create its application shortcuts.");
+        ui_desktop_close(&desktop);
         return 2;
     }
 
-    /* Pitch is bytes per row; the window receives this process-owned buffer. */
-    uint32_t pitch = 400 * (display.bpp / 8);
-    uint32_t length = pitch * 240;
-    uint8_t* pixels = malloc(length);
-    if (!pixels) {
-        window_destroy(window_id);
+    puts("CLASSIC_DESKTOP_READY");
+    int terminal_status = run_shortcut(&desktop, terminal_shortcut);
+    if (terminal_status < 0) {
+        ui_desktop_close(&desktop);
         return 3;
     }
+    puts("DESKTOP_SHORTCUTS_READY");
 
-    struct framebuffer_info surface = display;
-    surface.width = 400;
-    surface.height = 240;
-    surface.pitch = pitch;
-    surface.buffer_size = length;
-    /* Vary red horizontally and green vertically to make a simple gradient. */
-    for (uint32_t y = 0; y < surface.height; y++) {
-        for (uint32_t x = 0; x < surface.width; x++) {
-            uint8_t red = (uint8_t)(32 + x / 2);
-            uint8_t green = (uint8_t)(64 + y / 2);
-            if (!framebuffer_put_pixel(pixels, &surface, x, y,
-                                       red, green, 220)) {
-                free(pixels);
-                window_destroy(window_id);
+    struct timespec delay = {0, 10000000};
+    int running = 1;
+    while (running) {
+        size_t selected = 0;
+        ui_desktop_result_t result = ui_desktop_poll(&desktop, &selected);
+        if (result == UI_DESKTOP_CLOSED) {
+            running = 0;
+        } else if (result == UI_DESKTOP_SHORTCUT_ACTIVATED) {
+            int status = run_shortcut(&desktop, selected);
+            if (status < 0) {
+                ui_desktop_close(&desktop);
                 return 4;
             }
+        } else if (result == UI_DESKTOP_ERROR) {
+            ui_error_window("Desktop input failed",
+                            "Naroch could not read desktop input.");
+            ui_desktop_close(&desktop);
+            return 5;
+        } else if (nanosleep(&delay, 0) < 0) {
+            ui_desktop_close(&desktop);
+            return 6;
         }
     }
-    /* Retained legacy build-label buffer; its formatting is currently disabled. */
-    char welcome_text[64];
-//snprintf(welcome_text, sizeof(welcome_text),
-  //       "Welcome to NarochOS Build %d", syscall_return_build_num());
-    /* A one-byte-short buffer must fail instead of reading past its end. */
-    if (window_draw_text(pixels, &surface, 18, 24,
-                         "test", 255, 255, 255) < 0 ||
-        window_draw_text(pixels, &surface, 18, 52,
-                         "Drag the title bar; press Escape to quit.",
-                         255, 255, 255) < 0 ||
-        window_present(window_id, pixels, length) < 0 ||
-        window_present(window_id, pixels, length - 1) != -1 ||
-        errno != EINVAL) {
-        free(pixels);
-        window_destroy(window_id);
-        return 5;
-    }
 
-    /* Spawn the separate GUI terminal and keep the demo window alive for it. */
-    puts("CLASSIC_DESKTOP_READY");
-    char* terminal_arguments[] = {"terminal.elf", 0};
-    pid_t terminal = spawn("./terminal.elf", terminal_arguments);
-    int terminal_status = -1;
-    if (terminal < 0 ||
-        waitpid(terminal, &terminal_status, 0) != terminal ||
-        terminal_status != 0) {
-        free(pixels);
-        window_destroy(window_id);
-        return 10;
-    }
     puts("Classic desktop window closed.");
-    if (window_destroy(window_id) < 0) {
-        free(pixels);
-        return 8;
-    }
-    free(pixels);
-    return 0;
+    return ui_desktop_close(&desktop) < 0 ? 7 : 0;
 }

@@ -139,6 +139,7 @@ libc/include/sys/types.h                Shared size and process identifier types
 libc/include/time.h                     Clock and sleep structures and declarations.
 libc/include/unistd.h                   File, process, and heap-related POSIX-style APIs.
 libc/include/window.h                   User window, event, and GUI shell APIs.
+libc/include/ui.h                       Message-dialog, desktop-shortcut, and UI event APIs.
 
 LIBC IMPLEMENTATION
 -------------------
@@ -161,13 +162,14 @@ libc/user/cxxabi.cpp                    Minimal C++ ABI and allocation operators
 libc/user/hello.c                       Minimal user-program example.
 libc/user/runtime.c                     C/C++ global constructor and destructor runtime.
 libc/user/syscall.c                     User wrappers for kernel system calls.
+libc/user/ui.c                          Reusable error/message dialogs and desktop shortcut toolkit.
 libc/user/user.ld                       Linker layout for ELF32 i386 user programs.
 libc/user/window.c                      User window text and system-font helpers.
 
 GRAPHICAL APPLICATIONS
 ----------------------
 
-examples/classic_desktop.c              Opens the desktop window and starts its terminal.
+examples/classic_desktop.c              Persistent workspace with Terminal and Window Demo shortcuts.
 examples/gui_terminal.c                 Graphical command editor using the kernel shell API.
 examples/window_client.c                Example for window creation, drawing, and events.
 
@@ -183,3 +185,4 @@ tests/install_fat16.py                  Copies short-name files into a FAT16 tes
 tests/install_fat32.py                  Copies short-name files into a FAT32 test image.
 tests/test_live_installer.py             Boots the live installer and tests disk installation.
 tests/window_parent_test.c               Tests window ownership, child launch, and focus restore.
+tests/ui_api_test.c                     Exercises public message-dialog and desktop-shortcut APIs.

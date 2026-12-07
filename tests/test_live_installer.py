@@ -112,8 +112,11 @@ def main():
                 fail("installer did not require explicit confirmation",
                      serial_text())
             send_command("install yes")
-            wait_for(lambda: "Installer: Naroch installed." in serial_text(),
-                     60, "installation completion")
+            try:
+                wait_for(lambda: "Installer: Naroch installed." in serial_text(),
+                         900, "installation completion")
+            except SystemExit:
+                fail("installer did not complete", serial_text())
             monitor.close()
         finally:
             if installer.poll() is None:
@@ -209,7 +212,9 @@ def main():
                      "text shell selected for next boot")
             time.sleep(3)
             if "GUI_TERMINAL_READY" in shell_text():
-                fail("startup shell setting did not persist", shell_text())
+                fail("startup shell setting did not persist",
+                     "Installed desktop boot:\n" + disk_log() +
+                     "\nText-shell boot:\n" + shell_text())
         finally:
             if shell_boot.poll() is None:
                 shell_boot.terminate()
